@@ -84,6 +84,7 @@ const CATEGORY_POOL = [
     "其他",
 ];
 const DEFAULT_TAGS = ["阻塞", "本周"];
+/** 日期窗口天数：过去 13 天 + 今天 */
 const DAYS = 14;
 /** 表格只展示到该层级：0=仅根，1=根+直接子级 */
 const MAX_DEPTH = 1;
@@ -107,20 +108,21 @@ const dateStr = (d: Date): string => {
 /** 未来计划天数（可在标题栏调整） */
 const futureDays = ref(7);
 
-/** 日期序列：未来（+1..+F，升序）→ 今天 → 过去（-1..-DAYS，降序）
- *  未来部分用于添加计划；今天行以「今天」标签与底色标识 */
+/** 日期序列（横轴，自左向右）：过去 13 天（远→近）→ 今天 → 未来（+1..+F）
+ *  过去部分用于回看，未来部分用于添加计划；今天列以「今天」标签与底色标识 */
 const dates = computed((): string[] => {
     const today = new Date();
     today.setHours(0, 0, 0, 0);
     const out: string[] = [];
-    for (let i = futureDays.value; i >= 1; i--) {
-        const d = new Date(today);
-        d.setDate(today.getDate() + i);
-        out.push(dateStr(d));
-    }
-    for (let i = 0; i < DAYS; i++) {
+    for (let i = DAYS - 1; i >= 1; i--) {
         const d = new Date(today);
         d.setDate(today.getDate() - i);
+        out.push(dateStr(d));
+    }
+    out.push(dateStr(today));
+    for (let i = 1; i <= futureDays.value; i++) {
+        const d = new Date(today);
+        d.setDate(today.getDate() + i);
         out.push(dateStr(d));
     }
     return out;
@@ -131,6 +133,11 @@ const isWeekend = (d: string): boolean => {
     const day = new Date(`${d}T00:00:00`).getDay();
     return day === 0 || day === 6;
 };
+const WEEKDAY_NAMES = ["日", "一", "二", "三", "四", "五", "六"];
+/** 日期列头：MM-DD 与星期，节省横向空间 */
+const shortDate = (d: string): string => d.slice(5);
+const weekdayOf = (d: string): string =>
+    `周${WEEKDAY_NAMES[new Date(`${d}T00:00:00`).getDay()]}`;
 
 /* ---------- 子树 ---------- */
 const childrenOf = (id: string): ApiProject[] =>
@@ -150,7 +157,7 @@ function toggleRoot(id: string, on: boolean): void {
     selectedRoots.value = s;
 }
 
-/** 可见列：按被勾选的根树 DFS 展开排序（收起的父级不进入其子级列） */
+/** 可见行：按被勾选的根树 DFS 展开排序（收起的父级不进入其子级行） */
 const visibleProjects = computed<ApiProject[]>(() => {
     const acc: ApiProject[] = [];
     const walk = (list: ApiProject[]): void => {
@@ -163,21 +170,6 @@ const visibleProjects = computed<ApiProject[]>(() => {
     walk(selectedRootsList.value);
     return acc;
 });
-
-
-/* ---------- 树形表头（分组带 + 底部逐列格） ---------- */
-/** 是否存在子项目（决定是否渲染分组带行） */
-const hasSubtree = computed(() =>
-    visibleProjects.value.some((p) => p.level > 0),
-);
-/** 该组可见列数（自身 + 展开的子孙），用于父级分组带 colspan */
-function subtreeSpan(p: ApiProject): number {
-    let n = 1;
-    if (expanded.value.has(p.id) && p.level < MAX_DEPTH) {
-        for (const c of childrenOf(p.id)) n += subtreeSpan(c);
-    }
-    return n;
-}
 
 /* ---------- 项目列配色：同族同色系，层级递浅 ---------- */
 const FAMILY_HUES = [210, 145, 45, 330, 265, 190];
@@ -616,13 +608,15 @@ function openMulti(p: ApiProject, d: string): void {
     multiDlg.value = { open: true, project: p, date: d };
 }
 
-/* ---------- 浮动方块：点击日期展开为时间轴 + 按起止时间定位的卡片 ---------- */
+/* ---------- 当日时间轴：点日期列头展开，横向按起止时间定位 ---------- */
 const SLOT_START = "08:00";
 const SLOT_END = "18:00";
-const PX_PER_MIN = 2;
+/** 当前展开的日期列；null 表示收起 */
 const expandedDay = ref<string | null>(null);
 /** 时间精度（整点对齐网格，可全局调整） */
 const precision = ref(30);
+/** 展开的日期（非空字符串），供模板避免 null 判断 */
+const openDay = computed((): string => expandedDay.value ?? "");
 
 /* ---------- 深色模式 ---------- */
 const theme = useTheme();
@@ -662,53 +656,34 @@ const logRange = (l: ApiLog): [number, number] => {
     const e = l.timeEnd ? toMin(l.timeEnd) : s + precision.value;
     return [s, e];
 };
-const otherEntries = (pid: string, d: string): ApiLog[] =>
-    logs.value.filter(
-        (l) => l.projectID === pid && l.date === d && !inWindow(l),
-    );
-const dayAny = (d: string): boolean => logs.value.some((l) => l.date === d);
-const hasOther = (d: string): boolean =>
-    logs.value.some((l) => l.date === d && !inWindow(l));
-
-/** 画布时间窗：内容范围裁剪到窗口内并吸附到精度网格（无内容返回 null） */
-const canvasOf = (d: string): { start: number; end: number } | null => {
-    const timed = logs.value.filter((l) => l.date === d && inWindow(l));
-    if (!timed.length) return null;
-    let lo = Infinity;
-    let hi = -Infinity;
-    for (const l of timed) {
-        const [s, e] = logRange(l);
-        if (s < lo) lo = s;
-        if (e > hi) hi = e;
-    }
-    const start = Math.max(
-        toMin(SLOT_START),
-        Math.floor(lo / precision.value) * precision.value,
-    );
-    const end = Math.min(
-        toMin(SLOT_END),
-        Math.ceil(hi / precision.value) * precision.value,
-    );
-    return { start, end: Math.max(end, start + precision.value) };
+/** 分钟 → 轨道百分比（08:00 为 0%，18:00 为 100%） */
+const timePct = (min: number): number => {
+    const span = toMin(SLOT_END) - toMin(SLOT_START);
+    return ((min - toMin(SLOT_START)) / span) * 100;
 };
-const canvasH = (d: string): number => {
-    const c = canvasOf(d);
-    return c ? (c.end - c.start) * PX_PER_MIN : 240;
-};
-const canvasEntries = (pid: string, d: string): ApiLog[] =>
+/** 该日该项目的窗口内日志（带完整起止时间） */
+const timedEntries = (pid: string, d: string): ApiLog[] =>
     logs.value.filter(
         (l) => l.projectID === pid && l.date === d && inWindow(l),
     );
-const cardTop = (l: ApiLog, c: { start: number; end: number }): number =>
-    (logRange(l)[0] - c.start) * PX_PER_MIN;
-const cardHeight = (l: ApiLog): number => {
+/** 该日窗口外的日志（无起止时间或超出 08:00–18:00） */
+const dayOther = (d: string): ApiLog[] =>
+    logs.value.filter((l) => l.date === d && !inWindow(l));
+const dayAny = (d: string): boolean => logs.value.some((l) => l.date === d);
+const projectName = (id: string): string =>
+    projects.value.find((p) => p.id === id)?.name ?? "";
+/** 小时刻度：08:00–18:00，每 2 小时带标签 */
+const hourTicks: Array<{ min: number; label: string }> = (() => {
+    const out: Array<{ min: number; label: string }> = [];
+    for (let m = toMin(SLOT_START); m <= toMin(SLOT_END); m += 60) {
+        out.push({ min: m, label: m % 120 === 0 ? fmt(m) : "" });
+    }
+    return out;
+})();
+/** 同项目同日的重叠组（按开始时间排序，用于纵向错位） */
+const overlapGroup = (l: ApiLog, pid: string, d: string): ApiLog[] => {
     const [s, e] = logRange(l);
-    return Math.max((e - s) * PX_PER_MIN, 18);
-};
-/** 同列并发条目的简单错位（不做完整分格） */
-const overlapRank = (l: ApiLog, pid: string, d: string): number => {
-    const [s, e] = logRange(l);
-    const grp = canvasEntries(pid, d)
+    return timedEntries(pid, d)
         .filter((x) => {
             const [xs, xe] = logRange(x);
             return xs < e && xe > s;
@@ -717,32 +692,40 @@ const overlapRank = (l: ApiLog, pid: string, d: string): number => {
             (a, b) =>
                 logRange(a)[0] - logRange(b)[0] || a.id.localeCompare(b.id),
         );
-    return grp.findIndex((x) => x.id === l.id);
 };
-/** 时间轴网格线：每个精度步一条，整点带标签 */
-const gridLines = (
-    c: { start: number; end: number },
-): Array<{ top: number; label: string | null }> => {
-    const out: Array<{ top: number; label: string | null }> = [];
-    for (let m = c.start; m <= c.end; m += precision.value) {
-        out.push({
-            top: (m - c.start) * PX_PER_MIN,
-            label: m % 60 === 0 ? fmt(m) : null,
-        });
-    }
-    return out;
+/** 时间条几何：横向按起止时间定位，重叠时纵向错开 */
+const barStyle = (
+    l: ApiLog,
+    pid: string,
+    d: string,
+): Record<string, string> => {
+    const [s, e] = logRange(l);
+    const left = timePct(s);
+    const width = Math.max(timePct(e) - left, 1.5);
+    const grp = overlapGroup(l, pid, d);
+    const rank = Math.max(grp.findIndex((x) => x.id === l.id), 0);
+    const stacked = grp.length > 1;
+    return {
+        left: `${left}%`,
+        width: `${width}%`,
+        top: `${4 + (stacked ? rank * 18 : 0)}px`,
+        height: stacked ? "16px" : "26px",
+        borderLeft: `4px solid ${quadrantColor(l)}`,
+    };
 };
-/** 点击画布空白：按 Y 换算时刻并吸附到精度网格，弹新增（带起止时间） */
-function onCanvasClick(ev: MouseEvent, p: ApiProject, d: string): void {
-    const c = canvasOf(d);
-    if (!c) return;
+/** 点击轨道空白：按 X 换算时刻并吸附到精度网格，弹新增（带起止时间） */
+function onTrackClick(ev: MouseEvent, p: ApiProject, d: string): void {
     const el = ev.currentTarget as HTMLElement;
-    const rel = ev.clientY - el.getBoundingClientRect().top;
+    const rect = el.getBoundingClientRect();
+    if (!rect.width) return;
+    const ratio = (ev.clientX - rect.left) / rect.width;
+    const span = toMin(SLOT_END) - toMin(SLOT_START);
     const minutes =
-        c.start + Math.round(rel / PX_PER_MIN / precision.value) * precision.value;
+        Math.round((toMin(SLOT_START) + ratio * span) / precision.value) *
+        precision.value;
     const snapped = Math.max(
-        c.start,
-        Math.min(c.end - precision.value, minutes),
+        toMin(SLOT_START),
+        Math.min(toMin(SLOT_END) - precision.value, minutes),
     );
     openLogNew(p, d, fmt(snapped), fmt(snapped + precision.value));
 }
@@ -965,7 +948,7 @@ onMounted(() => {
                     </v-checkbox>
                 </v-card>
 
-                <!-- 日期 × 项目表格 -->
+                <!-- 项目 × 日期表格（行＝项目，列＝日期） -->
                 <v-card
                     v-if="visibleProjects.length === 0"
                     class="empty"
@@ -980,128 +963,56 @@ onMounted(() => {
                 </v-card>
                 <v-card v-else class="table-card">
                     <div class="table-scroll">
-                        <table>
+                        <table class="gantt">
                             <thead>
-                                <template v-if="hasSubtree">
-                                    <tr>
-                                        <th
-                                            class="date-col"
-                                            rowspan="2"
-                                        >
-                                            日期
-                                        </th>
-                                        <th
-                                            v-for="r in selectedRootsList"
-                                            :key="r.id"
-                                            :colspan="subtreeSpan(r)"
-                                            class="band"
-                                            :style="{
-                                                backgroundColor:
-                                                    columnBgColor(r),
-                                            }"
-                                        >
-                                            <div class="proj-head band-head">
-                                                <v-btn
-                                                    v-if="
-                                                        hasChildren(r.id) &&
-                                                        r.level < MAX_DEPTH
-                                                    "
-                                                    icon
-                                                    size="x-small"
-                                                    variant="plain"
-                                                    class="caret"
-                                                    @click.stop="
-                                                        toggleExpand(r.id)
-                                                    "
-                                                >
-                                                    <v-icon>
-                                                        {{
-                                                            expanded.has(r.id)
-                                                                ? "mdi-chevron-down"
-                                                                : "mdi-chevron-right"
-                                                        }}
-                                                    </v-icon>
-                                                </v-btn>
-                                                <span
-                                                    class="proj-name band-name"
-                                                    :title="r.name"
-                                                    @click="openRename(r)"
-                                                >
-                                                    {{ r.name }}
-                                                </span>
-                                                <v-chip
-                                                    size="x-small"
-                                                    :class="[
-                                                        'badge',
-                                                        `st-${r.status}`,
-                                                    ]"
-                                                >
-                                                    {{ STATUS_NAME[r.status] }}
-                                                </v-chip>
-                                                <v-menu location="bottom">
-                                                    <template
-                                                        #activator="{ props }"
-                                                    >
-                                                        <v-btn
-                                                            v-bind="props"
-                                                            icon
-                                                            size="x-small"
-                                                            variant="plain"
-                                                            class="proj-more"
-                                                        >
-                                                            <v-icon>
-                                                                mdi-dots-horizontal
-                                                            </v-icon>
-                                                        </v-btn>
-                                                    </template>
-                                                    <v-list density="compact">
-                                                        <v-list-item
-                                                            prepend-icon="mdi-folder-plus"
-                                                            @click="
-                                                                openNewChild(r)
-                                                            "
-                                                        >
-                                                            新建子项目
-                                                        </v-list-item>
-                                                        <v-list-item
-                                                            prepend-icon="mdi-pencil"
-                                                            @click="
-                                                                openRename(r)
-                                                            "
-                                                        >
-                                                            重命名
-                                                        </v-list-item>
-                                                        <v-list-item
-                                                            prepend-icon="mdi-delete"
-                                                            class="danger-item"
-                                                            @click="
-                                                                askDeleteProject(r)
-                                                            "
-                                                        >
-                                                            删除
-                                                        </v-list-item>
-                                                    </v-list>
-                                                </v-menu>
-                                            </div>
-                                        </th>
-                                    </tr>
-                                </template>
                                 <tr>
+                                    <th class="proj-col">项目</th>
                                     <th
-                                        v-if="!hasSubtree"
-                                        class="date-col"
-                                    >
-                                        日期
-                                    </th>
-                                    <th
-                                        v-for="p in visibleProjects"
-                                        :key="p.id"
-                                        :style="{
-                                            backgroundColor: columnBgColor(p),
+                                        v-for="d in dates"
+                                        :key="d"
+                                        class="date-th"
+                                        :class="{
+                                            'col-today': isToday(d),
+                                            'col-weekend': isWeekend(d),
+                                            'col-open': expandedDay === d,
                                         }"
                                     >
                                         <div
-                                            v-if="!hasSubtree || p.level > 0"
+                                            class="date-head"
+                                            title="展开当日时间轴"
+                                            @click="toggleDay(d)"
+                                        >
+                                            <span class="date-md">
+                                                {{ shortDate(d) }}
+                                            </span>
+                                            <span class="date-wd">
+                                                {{ weekdayOf(d) }}
+                                            </span>
+                                            <span
+                                                v-if="isToday(d)"
+                                                class="today-tag"
+                                            >
+                                                今天
+                                            </span>
+                                        </div>
+                                    </th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr
+                                    v-for="p in visibleProjects"
+                                    :key="p.id"
+                                    class="proj-row"
+                                    :class="{ 'row-child': p.level > 0 }"
+                                >
+                                    <td
+                                        class="proj-col"
+                                        :style="{
+                                            borderLeftColor:
+                                                columnTextColor(p),
+                                        }"
+                                    >
+                                        <div
                                             class="proj-head"
                                             :style="{
                                                 paddingLeft:
@@ -1130,7 +1041,6 @@ onMounted(() => {
                                                 </v-icon>
                                             </v-btn>
                                             <span
-                                                v-if="!hasSubtree || p.level > 0"
                                                 class="proj-name"
                                                 :title="p.name"
                                                 @click="openRename(p)"
@@ -1165,7 +1075,9 @@ onMounted(() => {
                                                 <v-list density="compact">
                                                     <v-list-item
                                                         prepend-icon="mdi-folder-plus"
-                                                        @click="openNewChild(p)"
+                                                        @click="
+                                                            openNewChild(p)
+                                                        "
                                                     >
                                                         新建子项目
                                                     </v-list-item>
@@ -1187,100 +1099,99 @@ onMounted(() => {
                                                 </v-list>
                                             </v-menu>
                                         </div>
-                                    </th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                <template v-for="d in dates" :key="d">
-                                <tr
-                                    v-if="expandedDay !== d"
-                                    :class="{
-                                        'row-today': isToday(d),
-                                        'row-weekend': isWeekend(d),
-                                    }"
-                                >
-                                    <td class="date-col">
-                                        <span
-                                            class="date-text click-date"
-                                            :title="'展开当日 30 分钟时间格'"
-                                            @click="toggleDay(d)"
-                                        >
-                                            {{ d }}
-                                        </span>
-                                        <v-chip
-                                            v-if="isToday(d)"
-                                            size="x-small"
-                                            color="primary"
-                                            class="today-tag"
-                                        >
-                                            今天
-                                        </v-chip>
                                     </td>
                                     <td
-                                        v-for="p in visibleProjects"
-                                        :key="p.id"
+                                        v-for="d in dates"
+                                        :key="d"
                                         class="cell"
                                         :class="{
-                                            'cell-empty': !primaryLog(p.id, d),
+                                            'cell-empty': !primaryLog(
+                                                p.id,
+                                                d,
+                                            ),
+                                            'col-today': isToday(d),
+                                            'col-weekend': isWeekend(d),
                                         }"
                                         :style="{
-                                            backgroundColor: columnBgColor(p),
+                                            backgroundColor:
+                                                columnBgColor(p),
                                         }"
                                         @click="openCell(p, d)"
                                     >
-                                        <template v-if="primaryLog(p.id, d)">
+                                        <template
+                                            v-if="primaryLog(p.id, d)"
+                                        >
                                             <div
                                                 class="log"
                                                 :title="`${primaryLog(p.id, d)!.summary}${metaText(primaryLog(p.id, d)!) ? '\n' + metaText(primaryLog(p.id, d)!) : ''}`"
                                             >
-                                                <v-icon
-                                                    v-if="
-                                                        primaryLog(p.id, d)!
-                                                            .urgent &&
-                                                        primaryLog(p.id, d)!
-                                                            .important
-                                                    "
-                                                    size="x-small"
-                                                    color="#ef4444"
-                                                    title="紧急且重要"
-                                                >
-                                                    mdi-exclamation-thick
-                                                </v-icon>
-                                                <v-icon
-                                                    v-else-if="
-                                                        primaryLog(p.id, d)!
-                                                            .urgent
-                                                    "
-                                                    size="x-small"
-                                                    color="#f59e0b"
-                                                >
-                                                    mdi-lightning-bolt
-                                                </v-icon>
-                                                <v-icon
-                                                    v-else-if="
-                                                        primaryLog(p.id, d)!
-                                                            .important
-                                                    "
-                                                    size="x-small"
-                                                    color="#3b82f6"
-                                                >
-                                                    mdi-star
-                                                </v-icon>
-                                                <span
-                                                    v-if="primaryLog(p.id, d)!.timeStart"
-                                                    class="cell-time"
-                                                >
-                                                    {{
-                                                        primaryLog(p.id, d)!
-                                                            .timeStart
-                                                    }}
-                                                </span>
+                                                <div class="log-flags">
+                                                    <v-icon
+                                                        v-if="
+                                                            primaryLog(
+                                                                p.id,
+                                                                d,
+                                                            )!.urgent &&
+                                                            primaryLog(
+                                                                p.id,
+                                                                d,
+                                                            )!.important
+                                                        "
+                                                        size="x-small"
+                                                        color="#ef4444"
+                                                        title="紧急且重要"
+                                                    >
+                                                        mdi-exclamation-thick
+                                                    </v-icon>
+                                                    <v-icon
+                                                        v-else-if="
+                                                            primaryLog(
+                                                                p.id,
+                                                                d,
+                                                            )!.urgent
+                                                        "
+                                                        size="x-small"
+                                                        color="#f59e0b"
+                                                    >
+                                                        mdi-lightning-bolt
+                                                    </v-icon>
+                                                    <v-icon
+                                                        v-else-if="
+                                                            primaryLog(
+                                                                p.id,
+                                                                d,
+                                                            )!.important
+                                                        "
+                                                        size="x-small"
+                                                        color="#3b82f6"
+                                                    >
+                                                        mdi-star
+                                                    </v-icon>
+                                                    <span
+                                                        v-if="
+                                                            primaryLog(
+                                                                p.id,
+                                                                d,
+                                                            )!.timeStart
+                                                        "
+                                                        class="cell-time"
+                                                    >
+                                                        {{
+                                                            primaryLog(
+                                                                p.id,
+                                                                d,
+                                                            )!.timeStart
+                                                        }}
+                                                    </span>
+                                                </div>
                                                 <span
                                                     class="summary"
                                                     :class="{
                                                         'line-done':
-                                                            primaryLog(p.id, d)!
-                                                                .done,
+                                                            primaryLog(
+                                                                p.id,
+                                                                d,
+                                                            )!.done,
                                                     }"
                                                 >
                                                     {{
@@ -1288,21 +1199,18 @@ onMounted(() => {
                                                             .summary
                                                     }}
                                                 </span>
-                                                <v-chip
+                                                <span
                                                     v-if="
-                                                        cellLogs(p.id, d).length >
-                                                        1
+                                                        cellLogs(p.id, d)
+                                                            .length > 1
                                                     "
-                                                    size="x-small"
-                                                    variant="tonal"
-                                                    color="secondary"
                                                     class="multi-tag"
                                                 >
                                                     +{{
-                                                        cellLogs(p.id, d).length -
-                                                        1
+                                                        cellLogs(p.id, d)
+                                                            .length - 1
                                                     }}
-                                                </v-chip>
+                                                </span>
                                                 <span
                                                     class="inline-add"
                                                     title="添加该日条目"
@@ -1315,331 +1223,151 @@ onMounted(() => {
                                             </div>
                                         </template>
                                         <span v-else class="plus">
-                                            ＋ 添加
+                                            ＋
                                         </span>
                                     </td>
                                 </tr>
-                                <template v-else>
-                                    <tr class="slot-head-row">
-                                        <td class="date-col">
-                                            <span
-                                                class="date-text click-date"
-                                                :title="'收起'"
-                                                @click="toggleDay(d)"
-                                            >
-                                                {{ d }}
-                                            </span>
-                                            <v-chip
-                                                v-if="isToday(d)"
-                                                size="x-small"
-                                                color="primary"
-                                                class="today-tag"
-                                            >
-                                                今天
-                                            </v-chip>
-                                            <v-btn
-                                                icon
-                                                size="x-small"
-                                                variant="text"
-                                                title="收起"
-                                                @click="toggleDay(d)"
-                                            >
-                                                <v-icon>
-                                                    mdi-chevron-up
-                                                </v-icon>
-                                            </v-btn>
-                                        </td>
-                                        <td
-                                            :colspan="visibleProjects.length"
-                                            class="slot-hint"
-                                        >
-                                            点击日期或箭头收起 · 时间粒度
-                                            {{ precision }} 分钟
-                                        </td>
-                                    </tr>
-                                    <tr v-if="!dayAny(d)" class="slot-none-row">
-                                        <td
-                                            :colspan="
-                                                visibleProjects.length + 1
-                                            "
-                                            class="slot-none"
-                                        >
-                                            当日无安排 · 点击该日项目格 ＋ 添加安排
-                                        </td>
-                                    </tr>
-                                    <template v-else>
-                                        <template v-if="canvasOf(d)">
-                                            <tr class="canvas-row">
-                                                <td class="date-col canvas-axis-col">
-                                                    <div
-                                                        class="canvas-axis"
-                                                        :style="{
-                                                            height:
-                                                                canvasH(d) +
-                                                                'px',
-                                                        }"
-                                                    >
-                                                        <template
-                                                            v-for="g in gridLines(
-                                                                canvasOf(d)!,
-                                                            )"
-                                                            :key="g.top"
-                                                        >
-                                                            <div
-                                                                class="axis-line"
-                                                                :class="{
-                                                                    'axis-hour':
-                                                                        g.label,
-                                                                }"
-                                                                :style="{
-                                                                    top:
-                                                                        g.top +
-                                                                        'px',
-                                                                }"
-                                                            />
-                                                            <span
-                                                                v-if="g.label"
-                                                                class="axis-label"
-                                                                :style="{
-                                                                    top:
-                                                                        g.top +
-                                                                        'px',
-                                                                }"
-                                                            >
-                                                                {{ g.label }}
-                                                            </span>
-                                                        </template>
-                                                    </div>
-                                                </td>
-                                                <td
-                                                    v-for="p in visibleProjects"
-                                                    :key="p.id"
-                                                    class="cell canvas-cell"
-                                                    :style="{
-                                                        backgroundColor:
-                                                            columnBgColor(p),
-                                                    }"
-                                                    @click="
-                                                        onCanvasClick(
-                                                            $event,
-                                                            p,
-                                                            d,
-                                                        )
-                                                    "
-                                                >
-                                                    <div
-                                                        class="day-canvas"
-                                                        :style="{
-                                                            height:
-                                                                canvasH(d) +
-                                                                'px',
-                                                        }"
-                                                    >
-                                                        <div
-                                                            v-for="g in gridLines(
-                                                                canvasOf(d)!,
-                                                            )"
-                                                            :key="'g' + g.top"
-                                                            class="grid-line"
-                                                            :class="{
-                                                                'grid-hour':
-                                                                    g.label,
-                                                            }"
-                                                            :style="{
-                                                                top:
-                                                                    g.top +
-                                                                    'px',
-                                                            }"
-                                                        />
-                                                        <div
-                                                            v-for="l in canvasEntries(
-                                                                p.id,
-                                                                d,
-                                                            )"
-                                                            :key="l.id"
-                                                            class="floating-card"
-                                                            :class="{
-                                                                'line-done':
-                                                                    l.done,
-                                                            }"
-                                                            :style="{
-                                                                top:
-                                                                    cardTop(
-                                                                        l,
-                                                                        canvasOf(
-                                                                            d,
-                                                                        )!,
-                                                                    ) + 'px',
-                                                                height:
-                                                                    cardHeight(
-                                                                        l,
-                                                                    ) + 'px',
-                                                                left:
-                                                                    6 +
-                                                                    overlapRank(
-                                                                        l,
-                                                                        p.id,
-                                                                        d,
-                                                                    ) *
-                                                                        16 +
-                                                                    'px',
-                                                                right:
-                                                                    6 +
-                                                                    overlapRank(
-                                                                        l,
-                                                                        p.id,
-                                                                        d,
-                                                                    ) *
-                                                                        16 +
-                                                                    'px',
-                                                                borderLeft: `4px solid ${quadrantColor(l)}`,
-                                                            }"
-                                                            @click.stop="
-                                                                openLogEdit(l)
-                                                            "
-                                                        >
-                                                            <v-icon
-                                                                v-if="
-                                                                    l.urgent &&
-                                                                    l.important
-                                                                "
-                                                                size="x-small"
-                                                                color="#ef4444"
-                                                                title="紧急且重要"
-                                                            >
-                                                                mdi-exclamation-thick
-                                                            </v-icon>
-                                                            <v-icon
-                                                                v-else-if="
-                                                                    l.urgent
-                                                                "
-                                                                size="x-small"
-                                                                color="#f59e0b"
-                                                                class="fc-flag"
-                                                            >
-                                                                mdi-lightning-bolt
-                                                            </v-icon>
-                                                            <v-icon
-                                                                v-else-if="
-                                                                    l.important
-                                                                "
-                                                                size="x-small"
-                                                                color="#3b82f6"
-                                                                class="fc-flag"
-                                                            >
-                                                                mdi-star
-                                                            </v-icon>
-                                                            <span
-                                                                v-if="
-                                                                    l.timeStart
-                                                                "
-                                                                class="fc-time"
-                                                            >
-                                                                {{
-                                                                    l.timeStart
-                                                                }}
-                                                                {{
-                                                                    l.timeEnd
-                                                                        ? `–${l.timeEnd}`
-                                                                        : ""
-                                                                }}
-                                                            </span>
-                                                            <span
-                                                                class="fc-summary"
-                                                            >
-                                                                {{ l.summary }}
-                                                            </span>
-                                                        </div>
-                                                    </div>
-                                                </td>
-                                            </tr>
-                                        </template>
-                                        <tr
-                                            v-if="hasOther(d)"
-                                            class="slot-other-row"
-                                        >
-                                            <td class="date-col slot-time-col">
-                                                <span class="slot-time">
-                                                    其他
-                                                </span>
-                                            </td>
-                                            <td
-                                                v-for="p in visibleProjects"
-                                                :key="p.id"
-                                                class="cell"
-                                                :style="{
-                                                    backgroundColor:
-                                                        columnBgColor(p),
-                                                }"
-                                            >
-                                                <template
-                                                    v-if="
-                                                        otherEntries(
-                                                            p.id,
-                                                            d,
-                                                        ).length
-                                                    "
-                                                >
-                                                    <div
-                                                        v-for="l in otherEntries(
-                                                            p.id,
-                                                            d,
-                                                        )"
-                                                        :key="l.id"
-                                                        class="slot-entry clickable"
-                                                        :class="{
-                                                            'line-done':
-                                                                l.done,
-                                                        }"
-                                                        @click="
-                                                            openLogEdit(l)
-                                                        "
-                                                    >
-                                                        <v-icon
-                                                            v-if="
-                                                                l.urgent &&
-                                                                l.important
-                                                            "
-                                                            size="x-small"
-                                                            color="#ef4444"
-                                                            title="紧急且重要"
-                                                        >
-                                                            mdi-exclamation-thick
-                                                        </v-icon>
-                                                        <v-icon
-                                                            v-else-if="
-                                                                l.urgent
-                                                            "
-                                                            size="x-small"
-                                                            color="#f59e0b"
-                                                        >
-                                                            mdi-lightning-bolt
-                                                        </v-icon>
-                                                        <v-icon
-                                                            v-else-if="
-                                                                l.important
-                                                            "
-                                                            size="x-small"
-                                                            color="#3b82f6"
-                                                        >
-                                                            mdi-star
-                                                        </v-icon>
-                                                        {{ l.summary }}
-                                                    </div>
-                                                </template>
-                                                <span
-                                                    v-else
-                                                    class="slot-dot"
-                                                >
-                                                    ·
-                                                </span>
-                                            </td>
-                                        </tr>
-                                    </template>
-                                </template>
-                                </template>
                             </tbody>
                         </table>
+                    </div>
+
+                    <!-- 当日时间轴（点日期列头展开） -->
+                    <div v-if="openDay" class="timeline">
+                        <div class="tl-head">
+                            <span class="tl-title">
+                                {{ openDay }} 当日时间轴
+                            </span>
+                            <span class="tl-hint">
+                                08:00–18:00 · 粒度
+                                {{ precision }} 分钟 · 点轨道空白新增
+                            </span>
+                            <v-btn
+                                icon
+                                size="small"
+                                variant="text"
+                                title="收起"
+                                @click="toggleDay(openDay)"
+                            >
+                                <v-icon>mdi-close</v-icon>
+                            </v-btn>
+                        </div>
+                        <div class="tl-axis">
+                            <span class="tl-axis-label">项目</span>
+                            <div class="tl-axis-track">
+                                <span
+                                    v-for="t in hourTicks"
+                                    :key="t.min"
+                                    class="tl-tick"
+                                    :style="{
+                                        left: timePct(t.min) + '%',
+                                    }"
+                                >
+                                    {{ t.label }}
+                                </span>
+                            </div>
+                        </div>
+                        <div
+                            v-for="p in visibleProjects"
+                            :key="'tl-' + p.id"
+                            class="tl-row"
+                        >
+                            <span
+                                class="tl-proj"
+                                :class="{ 'tl-proj-child': p.level > 0 }"
+                                :style="{
+                                    color: columnTextColor(p),
+                                }"
+                                :title="p.name"
+                            >
+                                {{ p.name }}
+                            </span>
+                            <div
+                                class="tl-track"
+                                @click="onTrackClick($event, p, openDay)"
+                            >
+                                <div
+                                    v-for="t in hourTicks"
+                                    :key="'g-' + t.min"
+                                    class="tl-grid"
+                                    :class="{ 'tl-grid-hour': t.label }"
+                                    :style="{
+                                        left: timePct(t.min) + '%',
+                                    }"
+                                />
+                                <div
+                                    v-for="l in timedEntries(
+                                        p.id,
+                                        openDay,
+                                    )"
+                                    :key="l.id"
+                                    class="tl-bar"
+                                    :style="barStyle(l, p.id, openDay)"
+                                    :title="`${l.timeStart}–${l.timeEnd} ${l.summary}`"
+                                    @click.stop="openLogEdit(l)"
+                                >
+                                    <v-icon
+                                        v-if="l.urgent && l.important"
+                                        size="x-small"
+                                        color="#ef4444"
+                                    >
+                                        mdi-exclamation-thick
+                                    </v-icon>
+                                    <v-icon
+                                        v-else-if="l.urgent"
+                                        size="x-small"
+                                        color="#f59e0b"
+                                    >
+                                        mdi-lightning-bolt
+                                    </v-icon>
+                                    <v-icon
+                                        v-else-if="l.important"
+                                        size="x-small"
+                                        color="#3b82f6"
+                                    >
+                                        mdi-star
+                                    </v-icon>
+                                    <span class="tl-time">
+                                        {{ l.timeStart }}–{{ l.timeEnd }}
+                                    </span>
+                                    <span class="tl-summary">
+                                        {{ l.summary }}
+                                    </span>
+                                </div>
+                            </div>
+                        </div>
+                        <div
+                            v-if="dayOther(openDay).length"
+                            class="tl-other"
+                        >
+                            <div class="tl-other-title">
+                                其他 · 窗口外或无起止时间
+                            </div>
+                            <div
+                                v-for="l in dayOther(openDay)"
+                                :key="l.id"
+                                class="tl-other-item"
+                                @click="openLogEdit(l)"
+                            >
+                                <span class="tl-other-proj">
+                                    {{ projectName(l.projectID) }}
+                                </span>
+                                <span v-if="l.timeStart" class="tl-time">
+                                    {{ l.timeStart }}
+                                    <template v-if="l.timeEnd">
+                                        –{{ l.timeEnd }}
+                                    </template>
+                                </span>
+                                <span class="tl-other-summary">
+                                    {{ l.summary }}
+                                </span>
+                            </div>
+                        </div>
+                        <div
+                            v-if="!dayAny(openDay)"
+                            class="tl-none"
+                        >
+                            当日无安排 · 点上方轨道空白新增
+                        </div>
                     </div>
                 </v-card>
                 </template>
@@ -2018,114 +1746,128 @@ onMounted(() => {
     margin: 0;
 }
 
-/* ---------- 表格 ---------- */
+/* ---------- 表格（行＝项目，列＝日期） ---------- */
 .table-card {
     overflow: hidden;
 }
 .table-scroll {
     overflow: auto;
-    max-height: calc(100vh - 200px);
+    max-height: calc(100vh - 240px);
 }
-table {
+table.gantt {
     border-collapse: separate;
     border-spacing: 0;
     width: max-content;
-    min-width: 960px;
-    font-size: 14px;
+    min-width: 100%;
+    font-size: 13px;
 }
 thead th {
     position: sticky;
+    top: 0;
+    z-index: 6;
     background: #f8fafc;
     color: #475569;
     font-weight: 600;
-    text-align: left;
-    padding: 6px 10px;
+    text-align: center;
+    padding: 4px 2px;
     border-bottom: 1px solid #cbd5e1;
+    border-right: 1px solid #e2e8f0;
     white-space: nowrap;
-    font-size: 14px;
 }
-/* 单行表头：贴顶 */
-thead tr:only-child th {
-    top: 0;
-    z-index: 6;
-}
-/* 双行表头：分组带行贴顶，底排行下移到分组带高度之下 */
-thead tr:first-child:not(:only-child) th {
-    top: 0;
-    z-index: 7;
-}
-thead tr:last-child:not(:only-child) th {
-    top: 40px;
-    z-index: 6;
+thead th.proj-col {
+    left: 0;
+    z-index: 8;
+    text-align: left;
+    padding-left: 12px;
 }
 tbody td {
-    padding: 8px 14px;
+    padding: 4px 6px;
     border-bottom: 1px solid #e2e8f0;
     border-right: 1px solid #e2e8f0;
     vertical-align: middle;
 }
 tbody tr:hover td {
-    background: #f8fafc;
+    box-shadow: inset 0 0 0 999px rgba(255, 255, 255, 0.18);
 }
-/* 今天/周末行高亮 */
-tbody tr.row-today td {
-    background: #eff6ff;
-}
-tbody tr.row-today:hover td {
-    background: #e8f0fe;
-}
-tbody tr.row-weekend td {
-    background: #faf9f7;
-}
-
-/* 日期列：冻结在左侧 */
-.date-col {
+/* 首列：冻结在左侧 */
+.proj-col {
     position: sticky;
     left: 0;
-    z-index: 6;
+    z-index: 5;
+    width: 190px;
+    min-width: 190px;
+    max-width: 190px;
+    box-sizing: border-box;
     background: #f8fafc;
-    font-weight: 600;
-    color: #475569;
-    white-space: nowrap;
+    border-left: 4px solid transparent;
+    border-right: 1px solid #cbd5e1 !important;
 }
-thead th.date-col {
-    z-index: 7;
+tr.row-child .proj-col {
+    background: #f1f5f9;
 }
-tbody .date-col {
-    background: #f8fafc;
+/* 日期列：固定窄宽，横向滚动 */
+.date-th,
+td.cell {
+    width: 96px;
+    min-width: 96px;
+    max-width: 96px;
 }
-tbody tr.row-today .date-col {
-    background: #eff6ff;
+.date-th {
+    padding: 0;
 }
-tbody tr.row-weekend .date-col {
-    background: #f5f3ef;
+.date-head {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0;
+    padding: 4px 2px;
+    cursor: pointer;
+    line-height: 1.2;
 }
-td.date-col {
-    border-right: 1px solid #cbd5e1;
+.date-head:hover {
+    background: rgba(37, 99, 235, 0.08);
 }
-.date-text {
-    margin-right: 6px;
+.date-md {
+    font-size: 12px;
+    font-weight: 700;
+    color: #334155;
+}
+.date-wd {
+    font-size: 11px;
+    color: #94a3b8;
 }
 .today-tag {
-    font-style: normal;
+    margin-top: 1px;
+    padding: 0 4px;
+    border-radius: 4px;
+    background: #2563eb;
+    color: #fff;
+    font-size: 10px;
+    line-height: 14px;
+}
+/* 今天 / 周末 / 已展开列 */
+th.col-today {
+    background: #eff6ff;
+}
+th.col-weekend {
+    background: #faf9f7;
+}
+th.date-th.col-open {
+    box-shadow: inset 0 -2px 0 #2563eb;
+}
+td.col-today {
+    box-shadow: inset 0 0 0 999px rgba(37, 99, 235, 0.05);
+}
+td.col-weekend {
+    box-shadow: inset 0 0 0 999px rgba(120, 113, 108, 0.05);
 }
 
-/* ---------- 表头（层级缩进 + 折叠 / 菜单） ---------- */
-.band {
-    text-align: center;
-}
-.band-head {
-    justify-content: center;
-}
-.band-name {
-    font-weight: 700;
-}
+/* ---------- 项目列（首列冻结） ---------- */
 .proj-head {
     display: flex;
     align-items: center;
-    gap: 2px;
-    min-width: 120px;
-    max-width: 200px;
+    gap: 4px;
+    min-width: 0;
 }
 .caret {
     flex: 0 0 auto;
@@ -2134,16 +1876,19 @@ td.date-col {
 .proj-name {
     cursor: pointer;
     color: #334155;
+    font-weight: 600;
+    flex: 1 1 auto;
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
-    max-width: 150px;
+    white-space: nowrap;
 }
 .proj-name:hover {
     color: #1d4ed8;
 }
 .proj-more {
     flex: 0 0 auto;
-    margin: 0 -6px;
+    margin-left: auto;
     opacity: 0.4;
 }
 .proj-head:hover .proj-more {
@@ -2152,14 +1897,20 @@ td.date-col {
 .danger-item {
     color: #dc2626;
 }
+.badge {
+    flex: 0 0 auto;
+    font-size: 11px;
+}
 
 /* ---------- 单元格 ---------- */
-.cell {
-    min-width: 132px;
-    max-width: 220px;
+td.cell {
+    position: relative;
     cursor: pointer;
+    vertical-align: top;
+    padding: 4px 5px;
+    min-height: 46px;
 }
-.cell-empty {
+td.cell-empty {
     color: #cbd5e1;
     text-align: center;
     cursor: pointer;
@@ -2167,11 +1918,58 @@ td.date-col {
 }
 td.cell-empty:hover {
     outline: 1px dashed #94a3b8;
-    outline-offset: -4px;
-    background: rgba(255, 255, 255, 0.45) !important;
+    outline-offset: -3px;
 }
-.clickable {
-    cursor: pointer;
+.cell .log {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+}
+.log-flags {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    min-height: 14px;
+}
+.log-flags .v-icon {
+    font-size: 14px !important;
+    width: 14px;
+    height: 14px;
+}
+.cell .summary {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    color: #334155;
+    font-size: 12px;
+    line-height: 1.25;
+    word-break: break-all;
+    padding-right: 12px;
+}
+.cell .multi-tag {
+    position: absolute;
+    right: 3px;
+    bottom: 2px;
+    font-size: 10px;
+    color: #64748b;
+    background: rgba(255, 255, 255, 0.8);
+    border-radius: 3px;
+    padding: 0 3px;
+}
+.cell .inline-add {
+    position: absolute;
+    top: 1px;
+    right: 3px;
+    color: #2563eb;
+    font-size: 13px;
+    line-height: 1;
+    opacity: 0;
+    transition: opacity 0.15s;
+}
+.cell:hover .inline-add {
+    opacity: 1;
 }
 .plus {
     color: #2563eb;
@@ -2181,40 +1979,6 @@ td.cell-empty:hover {
 }
 td.cell-empty:hover .plus {
     opacity: 1;
-}
-.log {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-}
-.inline-add {
-    margin-left: auto;
-    color: #2563eb;
-    font-size: 15px;
-    cursor: pointer;
-    opacity: 0;
-    transition: opacity 0.15s;
-}
-.cell:hover .inline-add {
-    opacity: 1;
-}
-.cell:hover .inline-add:hover {
-    opacity: 1;
-    font-weight: 700;
-}
-.badge {
-    flex: 0 0 auto;
-}
-.summary {
-    color: #334155;
-    min-width: 0;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    max-width: 160px;
-}
-.multi-tag {
-    flex: 0 0 auto;
 }
 
 /* 状态徽章配色（覆盖 v-chip 默认色） */
@@ -2238,7 +2002,6 @@ td.cell-empty:hover .plus {
     background: #fef3c7;
     color: #b45309;
 }
-
 /* ---------- 弹窗 ---------- */
 .multi-title {
     font-size: 16px;
@@ -2265,131 +2028,170 @@ td.cell-empty:hover .plus {
     color: #334155;
 }
 
-/* 时间槽下钻 */
-.slot-head-row td {
+/* ---------- 当日时间轴（表格下方，横轴 08:00–18:00） ---------- */
+.timeline {
+    border-top: 2px solid #cbd5e1;
+    padding: 10px 14px 14px;
     background: #f8fafc;
 }
-.slot-hint {
-    padding: 4px 14px;
+.tl-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 6px;
+}
+.tl-title {
+    font-size: 14px;
+    font-weight: 700;
+    color: #334155;
+}
+.tl-hint {
     font-size: 12px;
     color: #94a3b8;
 }
-.slot-time-col {
-    background: #f8fafc;
+.tl-axis {
+    display: flex;
+    align-items: flex-end;
+    height: 18px;
 }
-.slot-time {
-    font-size: 12px;
-    color: #64748b;
-    font-weight: 600;
-}
-.slot-entry {
-    font-size: 12px;
-    color: #334155;
-    padding: 2px 6px;
-    border-radius: 4px;
-    background: rgba(255, 255, 255, 0.6);
-    margin: 1px 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-.slot-entry:hover {
-    background: rgba(255, 255, 255, 0.95);
-}
-.slot-add {
-    opacity: 0;
-    transition: opacity 0.15s;
-}
-tr:hover .slot-add {
-    opacity: 0.7;
-}
-.slot-dot {
-    color: #cbd5e1;
-    text-align: center;
-}
-.slot-other-row td {
-    border-top: 1px dashed #e2e8f0;
-}
-
-/* 浮动方块时间轴与画布 */
-.canvas-axis-col {
-    padding: 0 !important;
-    width: 62px;
-    min-width: 62px;
-}
-.canvas-axis {
-    position: relative;
-}
-.axis-line {
-    position: absolute;
-    left: 0;
-    right: 0;
-    border-top: 1px solid #e2e8f0;
-    pointer-events: none;
-}
-.axis-line.axis-hour {
-    border-top-color: #cbd5e1;
-}
-.axis-label {
-    position: absolute;
-    left: 6px;
-    transform: translateY(-6px);
+.tl-axis-label {
+    width: 160px;
+    min-width: 160px;
     font-size: 11px;
-    color: #64748b;
-    pointer-events: none;
+    color: #94a3b8;
 }
-.canvas-cell {
-    padding: 0 !important;
-    vertical-align: top;
+.tl-axis-track {
+    position: relative;
+    flex: 1;
+    height: 18px;
+    border-bottom: 1px solid #cbd5e1;
+}
+.tl-tick {
+    position: absolute;
+    bottom: 1px;
+    transform: translateX(-50%);
+    font-size: 10px;
+    color: #64748b;
+    white-space: nowrap;
+}
+.tl-axis-track .tl-tick:first-child {
+    transform: none;
+}
+.tl-axis-track .tl-tick:last-child {
+    transform: translateX(-100%);
+}
+.tl-row {
+    display: flex;
+    align-items: stretch;
+    min-height: 34px;
+    border-bottom: 1px solid #e2e8f0;
+}
+.tl-proj {
+    width: 160px;
+    min-width: 160px;
+    padding: 8px 8px 8px 0;
+    font-size: 12px;
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.tl-proj-child {
+    padding-left: 12px;
+    font-weight: 500;
+}
+.tl-track {
+    position: relative;
+    flex: 1;
+    min-height: 34px;
     cursor: pointer;
 }
-.day-canvas {
-    position: relative;
-    overflow: hidden;
-}
-.grid-line {
+.tl-grid {
     position: absolute;
-    left: 0;
-    right: 0;
-    border-top: 1px solid rgba(203, 213, 225, 0.35);
+    top: 0;
+    bottom: 0;
+    border-left: 1px solid rgba(203, 213, 225, 0.5);
     pointer-events: none;
 }
-.grid-line.grid-hour {
-    border-top-color: rgba(148, 163, 184, 0.5);
+.tl-grid-hour {
+    border-left-color: rgba(148, 163, 184, 0.7);
 }
-.floating-card {
+.tl-bar {
     position: absolute;
-    background: rgba(255, 255, 255, 0.92);
-    border-radius: 4px;
-    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.12);
-    padding: 2px 6px;
-    font-size: 12px;
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    padding: 0 5px;
+    border-radius: 3px;
+    background: rgba(255, 255, 255, 0.94);
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.15);
+    font-size: 11px;
     color: #334155;
     overflow: hidden;
     white-space: nowrap;
     cursor: pointer;
+    box-sizing: border-box;
 }
-.floating-card:hover {
-    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.2);
+.tl-bar:hover {
+    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.25);
 }
-.fc-time {
+.tl-bar .v-icon {
+    font-size: 12px !important;
+    width: 12px;
+    height: 12px;
+    flex: 0 0 auto;
+}
+.tl-time {
     color: #64748b;
-    margin-right: 4px;
+    flex: 0 0 auto;
 }
-.fc-summary {
+.tl-summary {
     overflow: hidden;
     text-overflow: ellipsis;
-    vertical-align: middle;
 }
-.slot-none-row td {
-    padding: 20px 14px;
+.tl-other {
+    margin-top: 8px;
+    padding-top: 6px;
+    border-top: 1px dashed #cbd5e1;
+}
+.tl-other-title {
+    font-size: 11px;
+    color: #94a3b8;
+    margin-bottom: 2px;
+}
+.tl-other-item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 4px;
+    border-radius: 3px;
+    font-size: 12px;
+    color: #334155;
+    cursor: pointer;
+}
+.tl-other-item:hover {
+    background: rgba(255, 255, 255, 0.9);
+}
+.tl-other-proj {
+    color: #64748b;
+    font-size: 11px;
+    flex: 0 0 auto;
+    max-width: 120px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.tl-other-summary {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.tl-none {
+    padding: 12px 0;
     text-align: center;
-}
-.slot-none {
     color: #94a3b8;
     font-size: 13px;
 }
-
 /* 时间输入行 */
 .time-row {
     display: flex;
@@ -2410,15 +2212,6 @@ tr:hover .slot-add {
 .line-done {
     text-decoration: line-through;
     color: #94a3b8;
-}
-
-/* 日期列点击 */
-.click-date {
-    cursor: pointer;
-}
-.click-date:hover {
-    color: #1d4ed8;
-    text-decoration: underline;
 }
 
 /* 当日日程弹窗 */
@@ -2488,26 +2281,21 @@ html.dark .empty-title,
 html.dark .proj-name,
 html.dark .summary,
 html.dark .confirm-text,
-html.dark .slot-entry,
 html.dark .day-summary {
     color: #e2e8f0;
 }
 html.dark .proj-name:hover {
     color: #93c5fd;
 }
-html.dark .click-date:hover {
-    color: #93c5fd;
-}
 html.dark .danger-item {
     color: #f87171;
 }
 html.dark .cell-time,
-html.dark .fc-time,
-html.dark .slot-time,
+html.dark .tl-time,
+html.dark .tl-hint,
 html.dark .day-proj,
 html.dark .day-detail,
-html.dark .filter-title,
-html.dark .axis-label {
+html.dark .filter-title {
     color: #94a3b8;
 }
 html.dark .plus,
@@ -2516,9 +2304,6 @@ html.dark .inline-add {
 }
 html.dark .cell-empty {
     color: #475569;
-}
-html.dark .slot-dot {
-    color: #334155;
 }
 html.dark .line-done {
     color: #64748b;
@@ -2529,39 +2314,49 @@ html.dark thead th {
     background: #111c2e;
     color: #cbd5e1;
     border-bottom-color: #334155;
+    border-right-color: #334155;
 }
 html.dark tbody td {
     border-bottom-color: #334155;
     border-right-color: #334155;
 }
 html.dark tbody tr:hover td {
-    background: #16233b !important;
+    box-shadow: inset 0 0 0 999px rgba(255, 255, 255, 0.04);
 }
-html.dark tbody tr.row-today td {
-    background: #1c2f4a !important;
-}
-html.dark tbody tr.row-weekend td {
-    background: #152037 !important;
-}
-html.dark tbody tr.row-today:hover td {
-    background: #22375a !important;
-}
-html.dark .date-col,
-html.dark tbody .date-col {
+html.dark .proj-col {
     background: #0d1a2e;
     color: #cbd5e1;
+    border-right-color: #334155 !important;
 }
-html.dark tbody tr.row-today .date-col {
+html.dark tr.row-child .proj-col {
+    background: #101f36;
+}
+html.dark .date-md {
+    color: #e2e8f0;
+}
+html.dark .date-wd {
+    color: #94a3b8;
+}
+html.dark th.col-today {
     background: #1c2f4a;
 }
-html.dark tbody tr.row-weekend .date-col {
+html.dark th.col-weekend {
     background: #152037;
 }
-html.dark td.date-col {
-    border-right-color: #334155;
+html.dark td.col-today {
+    box-shadow: inset 0 0 0 999px rgba(96, 165, 250, 0.08);
+}
+html.dark td.col-weekend {
+    box-shadow: inset 0 0 0 999px rgba(148, 163, 184, 0.05);
+}
+html.dark td.cell .summary {
+    color: #e2e8f0;
+}
+html.dark .cell .multi-tag {
+    background: rgba(15, 23, 42, 0.8);
+    color: #94a3b8;
 }
 html.dark td.cell-empty:hover {
-    background: rgba(255, 255, 255, 0.05) !important;
     outline-color: #64748b;
 }
 
@@ -2587,43 +2382,50 @@ html.dark .badge.st-delay {
     color: #fcd34d;
 }
 
-/* 时间轴画布与卡片 */
-html.dark .axis-line {
+/* 当日时间轴 */
+html.dark .timeline {
+    background: #0d1a2e;
     border-top-color: #334155;
 }
-html.dark .axis-line.axis-hour {
-    border-top-color: #475569;
+html.dark .tl-title {
+    color: #e2e8f0;
 }
-html.dark .grid-line {
-    border-top-color: rgba(148, 163, 184, 0.18);
+html.dark .tl-axis-track {
+    border-bottom-color: #334155;
 }
-html.dark .grid-line.grid-hour {
-    border-top-color: rgba(148, 163, 184, 0.35);
+html.dark .tl-tick {
+    color: #94a3b8;
 }
-html.dark .floating-card {
+html.dark .tl-row {
+    border-bottom-color: #1e293b;
+}
+html.dark .tl-grid {
+    border-left-color: rgba(148, 163, 184, 0.18);
+}
+html.dark .tl-grid-hour {
+    border-left-color: rgba(148, 163, 184, 0.35);
+}
+html.dark .tl-bar {
     background: rgba(30, 41, 59, 0.95);
     color: #e2e8f0;
     box-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
 }
-html.dark .floating-card:hover {
+html.dark .tl-bar:hover {
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.6);
 }
-html.dark .slot-entry {
-    background: rgba(255, 255, 255, 0.06);
-}
-html.dark .slot-entry:hover {
-    background: rgba(255, 255, 255, 0.12);
-}
-html.dark .slot-head-row td {
-    background: #111c2e;
-}
-html.dark .slot-time-col {
-    background: #0d1a2e;
-}
-html.dark .slot-other-row td {
+html.dark .tl-other {
     border-top-color: #334155;
 }
-html.dark .day-item {
-    border-bottom-color: #1e293b;
+html.dark .tl-other-item {
+    color: #e2e8f0;
+}
+html.dark .tl-other-item:hover {
+    background: rgba(255, 255, 255, 0.06);
+}
+html.dark .tl-other-proj {
+    color: #94a3b8;
+}
+html.dark .tl-none {
+    color: #64748b;
 }
 </style>
