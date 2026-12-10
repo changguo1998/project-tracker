@@ -66,7 +66,7 @@
 - `GET /api/state` -> `{ projects: ProjectRec[], logs: LogRec[] }`
   - `ProjectRec = { id, parentID, name, level }`（**不含 children**）
   - `LogRec = { id, projectID, date, status, summary, detail }`
-- `POST /api/projects`  body `{ parentID, name }` -> `201 { id, project }`
+- `POST /api/projects` body `{ parentID, name }` -> `201 { id, project }`
 - `PATCH /api/projects/:id` body `{ name }` -> `{ project }`
 - `DELETE /api/projects/:id` -> `{ deleted: n }`（递归删子树 + 关联 logs，单事务）
 - `POST /api/logs` body `{ projectID, date, status, summary, detail }` -> `201 { id, log }`
@@ -82,8 +82,21 @@
 > - `GET /api/state` -> `200` `{"projects":[],"logs":[]}`；记录示例（`children` 永不出现）：
 >
 >   ```json
->   {"projects":[{"id":"uuid-1","parentID":null,"name":"项目A","level":0}],
->    "logs":[{"id":"uuid-2","projectID":"uuid-1","date":"2026-09-16","status":"plan","summary":"a","detail":""}]}
+>   {
+>     "projects": [
+>       { "id": "uuid-1", "parentID": null, "name": "项目A", "level": 0 }
+>     ],
+>     "logs": [
+>       {
+>         "id": "uuid-2",
+>         "projectID": "uuid-1",
+>         "date": "2026-09-16",
+>         "status": "plan",
+>         "summary": "a",
+>         "detail": ""
+>       }
+>     ]
+>   }
 >   ```
 >
 > - `parentID` 值为 `null` 表示根级项目（不再有历史 `"root"` 伪节点）；缺失/空视为 null。
@@ -95,23 +108,23 @@
 
 ### 1.2 环境与端口（Lane A 与 C 共享）
 
-| 变量/约定 | 值 | 消费者 |
-| --- | --- | --- |
-| 服务监听端口 | `PORT`，默认 `3000` | Lane A 读取默认值、C 使用 |
-| 共享令牌 | `TOKEN`（必填，缺失则启动失败） | Lane A 鉴权、C 注入 compose |
-| 前端构建期令牌 | `VITE_API_TOKEN`（烘焙进 bundle） | Lane B 读取、C 注入 stage1 |
-| SQLite 路径 | `DB_PATH`，默认 `./server/data/tracker.db`（容器内 compose 改为 `/data/tracker.db`） | Lane A 读取默认值、C 挂卷 |
+| 变量/约定      | 值                                                                                   | 消费者                      |
+| -------------- | ------------------------------------------------------------------------------------ | --------------------------- |
+| 服务监听端口   | `PORT`，默认 `3000`                                                                  | Lane A 读取默认值、C 使用   |
+| 共享令牌       | `TOKEN`（必填，缺失则启动失败）                                                      | Lane A 鉴权、C 注入 compose |
+| 前端构建期令牌 | `VITE_API_TOKEN`（烘焙进 bundle）                                                    | Lane B 读取、C 注入 stage1  |
+| SQLite 路径    | `DB_PATH`，默认 `./server/data/tracker.db`（容器内 compose 改为 `/data/tracker.db`） | Lane A 读取默认值、C 挂卷   |
 
 ### 1.3 文件归属（防止并行写冲突）
 
-| 文件/目录 | Owner | 动作 |
-| --- | --- | --- |
-| `server/*`（新建） | **Lane A** | 全目录独占 |
-| `src/*`（重写）、`vite.config.ts` | **Lane B** | 独占；`.vue`/`.ts` 全部归 B |
-| `Dockerfile`、`docker-compose.yml`、`.env.example`、`.dockerignore`、`.gitignore`（追加两行）、`docs/DEPLOY.md`、`README.md`（部署段） | **Lane C** | 独占（除 `.gitignore` 追加 2 行外不碰其他已有文件） |
-| `docs/DESIGN.md`、`docs/IMPLEMENTATION-PLAN.md` | 集成/Owner | 只有 Owner（执行者）可改 |
-| `package.json` | **Lane B/C 协商后 B 改** | B 若需新依赖先声明确认（见 §6 注意）；`packageManager` 字段由 B 加 |
-| `index.html`、`public/*` | Lane B | 如需要 |
+| 文件/目录                                                                                                                              | Owner                    | 动作                                                               |
+| -------------------------------------------------------------------------------------------------------------------------------------- | ------------------------ | ------------------------------------------------------------------ |
+| `server/*`（新建）                                                                                                                     | **Lane A**               | 全目录独占                                                         |
+| `src/*`（重写）、`vite.config.ts`                                                                                                      | **Lane B**               | 独占；`.vue`/`.ts` 全部归 B                                        |
+| `Dockerfile`、`docker-compose.yml`、`.env.example`、`.dockerignore`、`.gitignore`（追加两行）、`docs/DEPLOY.md`、`README.md`（部署段） | **Lane C**               | 独占（除 `.gitignore` 追加 2 行外不碰其他已有文件）                |
+| `docs/DESIGN.md`、`docs/IMPLEMENTATION-PLAN.md`                                                                                        | 集成/Owner               | 只有 Owner（执行者）可改                                           |
+| `package.json`                                                                                                                         | **Lane B/C 协商后 B 改** | B 若需新依赖先声明确认（见 §6 注意）；`packageManager` 字段由 B 加 |
+| `index.html`、`public/*`                                                                                                               | Lane B                   | 如需要                                                             |
 
 禁止项：任何 lane 都不许写他人 owned 的文件；发现交叉需求 -> 记入计划问题，交由 Owner 汇总后再分配。
 
@@ -214,6 +227,7 @@ package.json                   # 加 "packageManager": "pnpm@11.1.2"（供 Docke
 >   ```
 >
 >   头部：`Authorization: Bearer ${VITE_API_TOKEN}`（token 缺失时不带，靠 401 兜底）。
+>
 > - `src/types/main.ts` 字段名与 API 对齐（**与旧代码 `projectID/projectName` 不同，属重写点**）：
 >   `ProjectRec = { id; parentID: string|null; name; level }`；前端 `Project = ProjectRec & { children: Set<string> | null }`；`LogRec = { id; projectID; date; status; summary; detail }`。
 > - 组件 props/emit 约定：
@@ -277,11 +291,11 @@ docs/DEPLOY.md         # 云服务器一步步：装 Docker -> 拉代码 -> 构�
 
 ## 5. §10 开放问题 — 默认拍板（执行时生效，无异议即不必再问）
 
-| # | 问题 | 默认决定 | 影响 |
-| --- | --- | --- | --- |
-| 1 | `TaskStatus` 校验放哪 | **服务端白名单校验**（plan/progress/failed/done/delay） | Lane A 实现 400；Lane B 下拉只用这 5 个值 |
-| 2 | 请求体校验力度 | **最小必要**：类型/必填/status 合法，不引 zod | 双方都遵守，不扩 |
-| 3 | `level` 谁定 | **服务端按 parentID 深度强制计算** | API body 不再要求 client 传 level（见 §1.1） |
+| #   | 问题                  | 默认决定                                                | 影响                                         |
+| --- | --------------------- | ------------------------------------------------------- | -------------------------------------------- |
+| 1   | `TaskStatus` 校验放哪 | **服务端白名单校验**（plan/progress/failed/done/delay） | Lane A 实现 400；Lane B 下拉只用这 5 个值    |
+| 2   | 请求体校验力度        | **最小必要**：类型/必填/status 合法，不引 zod           | 双方都遵守，不扩                             |
+| 3   | `level` 谁定          | **服务端按 parentID 深度强制计算**                      | API body 不再要求 client 传 level（见 §1.1） |
 
 > 若用户在执行前对任一默认有异议，Owner 先改 §1/§5 再发令开工。
 
@@ -337,16 +351,16 @@ docs/DEPLOY.md         # 云服务器一步步：装 Docker -> 拉代码 -> 构�
 
 ### 9.1 一览表
 
-| # | 标题 | Lane | Spec 引用 | 前置依赖 | 状态 |
-| --- | --- | --- | --- | --- | --- |
-| 1 | 后端 `server/`（server.js + package.json） | A | §2 + §1.1 | 契约冻结 M1 | [x] |
-| 2 | 前端地基：api.ts + types + vite proxy + packageManager | B | §3.1 | M1 | [x] |
-| 3 | stores 重写（project/log/shown） | B | §3.1/§3.2 | #2 | [x] |
-| 4 | 组件接线：Header + TopLevelProjects + ProjectTimeTable + App.vue | B | §3.1/§3.2 | #3 | [x] |
-| 5 | 录入 UI：ProjectDialog + LogDialog + 删除 randString | B | §3.1/§3.2 | #4 | [x] |
-| 6 | 部署文件（Dockerfile/compose/.env*/DEPLOY.md） | C | §4 | M1 | [x] |
-| 7 | 集成验证 Lane D（含回填 DEPLOY.md [待回填]） | D | §7 | #1..#6 且 #8 全绿（需 dist 产物） | [x] |
-| 8 | B 质量门：strict 构建 + randString 零残留 + dev 代理验证 | B | §3.3 | #5；(运行期需 #1 server 可运行) | [x] |
+| #   | 标题                                                             | Lane | Spec 引用 | 前置依赖                          | 状态 |
+| --- | ---------------------------------------------------------------- | ---- | --------- | --------------------------------- | ---- |
+| 1   | 后端 `server/`（server.js + package.json）                       | A    | §2 + §1.1 | 契约冻结 M1                       | [x]  |
+| 2   | 前端地基：api.ts + types + vite proxy + packageManager           | B    | §3.1      | M1                                | [x]  |
+| 3   | stores 重写（project/log/shown）                                 | B    | §3.1/§3.2 | #2                                | [x]  |
+| 4   | 组件接线：Header + TopLevelProjects + ProjectTimeTable + App.vue | B    | §3.1/§3.2 | #3                                | [x]  |
+| 5   | 录入 UI：ProjectDialog + LogDialog + 删除 randString             | B    | §3.1/§3.2 | #4                                | [x]  |
+| 6   | 部署文件（Dockerfile/compose/.env*/DEPLOY.md）                   | C    | §4        | M1                                | [x]  |
+| 7   | 集成验证 Lane D（含回填 DEPLOY.md [待回填]）                     | D    | §7        | #1..#6 且 #8 全绿（需 dist 产物） | [x]  |
+| 8   | B 质量门：strict 构建 + randString 零残留 + dev 代理验证         | B    | §3.3      | #5；(运行期需 #1 server 可运行)   | [x]  |
 
 **#5/#7 归属**：#5=B（弹窗 UI）、#7=D（集成验证）。
 

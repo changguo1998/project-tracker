@@ -108,7 +108,9 @@ app.use("/api", (req, res, next) => {
 // GET /api/state
 app.get("/api/state", (_req, res) => {
   const projects = db
-    .prepare("SELECT id, parentID, name, level, status FROM projects ORDER BY name")
+    .prepare(
+      "SELECT id, parentID, name, level, status FROM projects ORDER BY name",
+    )
     .all();
   const parseTags = (t) => {
     if (t == null) return [];
@@ -231,11 +233,13 @@ app.delete("/api/projects/:id", (req, res) => {
   let deleted = 0;
   tx(() => {
     const ids = db
-      .prepare(`WITH RECURSIVE subtree(id) AS (
+      .prepare(
+        `WITH RECURSIVE subtree(id) AS (
         SELECT id FROM projects WHERE id = ?
         UNION ALL
         SELECT p.id FROM projects p JOIN subtree s ON p.parentID = s.id
-      ) SELECT id FROM subtree`)
+      ) SELECT id FROM subtree`,
+      )
       .all(req.params.id)
       .map((r) => r.id);
 

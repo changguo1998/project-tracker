@@ -9,40 +9,40 @@ import "@mdi/font/css/materialdesignicons.css";
 import App from "./App.vue";
 
 const vuetify = createVuetify({
-    components,
-    directives,
-    icons: { defaultSet: "mdi" },
-    theme: {
-        defaultTheme: "light",
-        themes: {
-            light: {
-                dark: false,
-                colors: {
-                    primary: "#2563eb",
-                    secondary: "#64748b",
-                    surface: "#ffffff",
-                    background: "#f1f5f9",
-                    error: "#dc2626",
-                    success: "#16a34a",
-                    warning: "#d97706",
-                    info: "#0ea5e9",
-                },
-            },
-            dark: {
-                dark: true,
-                colors: {
-                    primary: "#60a5fa",
-                    secondary: "#94a3b8",
-                    surface: "#1e293b",
-                    background: "#0f172a",
-                    error: "#f87171",
-                    success: "#4ade80",
-                    warning: "#fbbf24",
-                    info: "#38bdf8",
-                },
-            },
+  components,
+  directives,
+  icons: { defaultSet: "mdi" },
+  theme: {
+    defaultTheme: "light",
+    themes: {
+      light: {
+        dark: false,
+        colors: {
+          primary: "#2563eb",
+          secondary: "#64748b",
+          surface: "#ffffff",
+          background: "#f1f5f9",
+          error: "#dc2626",
+          success: "#16a34a",
+          warning: "#d97706",
+          info: "#0ea5e9",
         },
+      },
+      dark: {
+        dark: true,
+        colors: {
+          primary: "#60a5fa",
+          secondary: "#94a3b8",
+          surface: "#1e293b",
+          background: "#0f172a",
+          error: "#f87171",
+          success: "#4ade80",
+          warning: "#fbbf24",
+          info: "#38bdf8",
+        },
+      },
     },
+  },
 });
 
 createApp(App).use(vuetify).mount("#app");

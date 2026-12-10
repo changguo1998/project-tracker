@@ -25,12 +25,12 @@
 
 ## 3. 技术栈
 
-| 层 | 选型 |
-| --- | --- |
+| 层   | 选型                                                  |
+| ---- | ----------------------------------------------------- |
 | 前端 | Vue 3.5、TypeScript 5.9、Vite 8、Vuetify 4、@mdi/font |
-| 后端 | Node 24、Express 4、`node:sqlite`（`DatabaseSync`） |
-| 构建 | `vue-tsc -b && vite build`，包管理 pnpm 11 |
-| 部署 | Docker（`node:24-alpine`）+ docker compose |
+| 后端 | Node 24、Express 4、`node:sqlite`（`DatabaseSync`）   |
+| 构建 | `vue-tsc -b && vite build`，包管理 pnpm 11            |
+| 部署 | Docker（`node:24-alpine`）+ docker compose            |
 
 ## 4. 数据模型
 
@@ -38,31 +38,31 @@ SQLite 两张表，ID 全部由服务端 `crypto.randomUUID()` 生成。
 
 ### projects
 
-| 字段 | 类型 | 说明 |
-| --- | --- | --- |
-| `id` | TEXT PK | UUID |
-| `parentID` | TEXT NULL | 根项目为 NULL |
-| `name` | TEXT | 项目名 |
-| `level` | INTEGER | 服务端按 `parentID` 深度计算，根为 0 |
-| `status` | TEXT | `plan` / `progress` / `failed` / `done` / `delay`，默认 `plan` |
-| `updatedAt` | TEXT | ISO 时间 |
+| 字段        | 类型      | 说明                                                           |
+| ----------- | --------- | -------------------------------------------------------------- |
+| `id`        | TEXT PK   | UUID                                                           |
+| `parentID`  | TEXT NULL | 根项目为 NULL                                                  |
+| `name`      | TEXT      | 项目名                                                         |
+| `level`     | INTEGER   | 服务端按 `parentID` 深度计算，根为 0                           |
+| `status`    | TEXT      | `plan` / `progress` / `failed` / `done` / `delay`，默认 `plan` |
+| `updatedAt` | TEXT      | ISO 时间                                                       |
 
 ### logs
 
-| 字段 | 类型 | 说明 |
-| --- | --- | --- |
-| `id` | TEXT PK | UUID |
-| `projectID` | TEXT | 所属项目 |
-| `date` | TEXT | `YYYY-MM-DD` |
-| `summary` | TEXT | 摘要，默认空串 |
-| `detail` | TEXT | 详情，默认空串 |
-| `category` | TEXT NULL | 单选分类 |
-| `tags` | TEXT | JSON 字符串数组 |
+| 字段                    | 类型      | 说明            |
+| ----------------------- | --------- | --------------- |
+| `id`                    | TEXT PK   | UUID            |
+| `projectID`             | TEXT      | 所属项目        |
+| `date`                  | TEXT      | `YYYY-MM-DD`    |
+| `summary`               | TEXT      | 摘要，默认空串  |
+| `detail`                | TEXT      | 详情，默认空串  |
+| `category`              | TEXT NULL | 单选分类        |
+| `tags`                  | TEXT      | JSON 字符串数组 |
 | `timeStart` / `timeEnd` | TEXT NULL | `HH:mm`，不跨天 |
-| `done` | INTEGER | 0/1 |
-| `urgent` | INTEGER | 0/1 |
-| `important` | INTEGER | 0/1 |
-| `updatedAt` | TEXT | ISO 时间 |
+| `done`                  | INTEGER   | 0/1             |
+| `urgent`                | INTEGER   | 0/1             |
+| `important`             | INTEGER   | 0/1             |
+| `updatedAt`             | TEXT      | ISO 时间        |
 
 - 同一项目同一天允许多条日志，接口不做唯一约束。
 - `children` 不落库，由 `parentID` 派生；筛选、展开等 UI 状态只存在浏览器内存。
@@ -74,15 +74,15 @@ SQLite 两张表，ID 全部由服务端 `crypto.randomUUID()` 生成。
 所有 `/api/*` 需要 `Authorization: Bearer <TOKEN>`，不匹配返回 `401 {"error":"unauthorized"}`。
 请求与响应均为 JSON，错误统一 `{"error": string}`；非法 JSON body 返回 `400 {"error":"invalid JSON"}`。
 
-| 方法 | 路径 | 请求体 | 成功响应 |
-| --- | --- | --- | --- |
-| GET | `/api/state` | — | `200 {projects, logs}` 全量快照（projects 按 `name`、logs 按 `date` 排序） |
-| POST | `/api/projects` | `{parentID?, name, status?}` | `201 {id, project}` |
-| PATCH | `/api/projects/:id` | `{name?, status?}`，至少一项 | `200 {project}` |
-| DELETE | `/api/projects/:id` | — | `200 {deleted: n}`，单事务级联删除子树与关联日志 |
-| POST | `/api/logs` | `{projectID, date, summary?, detail?, category?, tags?, timeStart?, timeEnd?, done?, urgent?, important?}` | `201 {id, log}` |
-| PATCH | `/api/logs/:id` | 上述可选字段（含 `date`，不含 `projectID`） | `200 {log}` |
-| DELETE | `/api/logs/:id` | — | `200 {deleted: 1}` |
+| 方法   | 路径                | 请求体                                                                                                     | 成功响应                                                                   |
+| ------ | ------------------- | ---------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| GET    | `/api/state`        | —                                                                                                          | `200 {projects, logs}` 全量快照（projects 按 `name`、logs 按 `date` 排序） |
+| POST   | `/api/projects`     | `{parentID?, name, status?}`                                                                               | `201 {id, project}`                                                        |
+| PATCH  | `/api/projects/:id` | `{name?, status?}`，至少一项                                                                               | `200 {project}`                                                            |
+| DELETE | `/api/projects/:id` | —                                                                                                          | `200 {deleted: n}`，单事务级联删除子树与关联日志                           |
+| POST   | `/api/logs`         | `{projectID, date, summary?, detail?, category?, tags?, timeStart?, timeEnd?, done?, urgent?, important?}` | `201 {id, log}`                                                            |
+| PATCH  | `/api/logs/:id`     | 上述可选字段（含 `date`，不含 `projectID`）                                                                | `200 {log}`                                                                |
+| DELETE | `/api/logs/:id`     | —                                                                                                          | `200 {deleted: 1}`                                                         |
 
 校验规则：
 

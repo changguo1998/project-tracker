@@ -12,12 +12,12 @@
 
 ## 技术栈
 
-| 层 | 选型 |
-| --- | --- |
+| 层   | 选型                                                              |
+| ---- | ----------------------------------------------------------------- |
 | 前端 | Vue 3.5 + TypeScript + Vite 8 + Vuetify 4（`src/App.vue` 单文件） |
-| 后端 | Node 24 + Express 4 + `node:sqlite`（零原生依赖） |
-| 鉴权 | 共享口令（`Authorization: Bearer <TOKEN>`） |
-| 部署 | Docker 单容器：运行时镜像 + 挂载 `dist/` 与 `server/server.js` |
+| 后端 | Node 24 + Express 4 + `node:sqlite`（零原生依赖）                 |
+| 鉴权 | 共享口令（`Authorization: Bearer <TOKEN>`）                       |
+| 部署 | Docker 单容器：运行时镜像 + 挂载 `dist/` 与 `server/server.js`    |
 
 ## 目录
 

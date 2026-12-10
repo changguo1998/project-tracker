@@ -36,10 +36,10 @@ vim .env
 
 `.env` 里只有两个变量，它们的含义与关系：
 
-| 变量 | 阶段 | 作用 | 轮换 |
-| --- | --- | --- | --- |
-| `VITE_API_TOKEN` | 构建期（宿主机 `pnpm build`） | Vite 读取并烘焙进前端 JS bundle，浏览器随每个 `/api` 请求以 `Authorization: Bearer ...` 发送 | 该值对用户可见，改后必须重新 `pnpm build` |
-| `TOKEN` | 运行时 | server 对所有 `/api` 请求做鉴权，不匹配返回 401；缺失则 compose 直接报错、进程 fail-fast 退出 | 改后需 `docker compose up -d` 重建容器（`restart` 不会更新环境变量） |
+| 变量             | 阶段                          | 作用                                                                                          | 轮换                                                                 |
+| ---------------- | ----------------------------- | --------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| `VITE_API_TOKEN` | 构建期（宿主机 `pnpm build`） | Vite 读取并烘焙进前端 JS bundle，浏览器随每个 `/api` 请求以 `Authorization: Bearer ...` 发送  | 该值对用户可见，改后必须重新 `pnpm build`                            |
+| `TOKEN`          | 运行时                        | server 对所有 `/api` 请求做鉴权，不匹配返回 401；缺失则 compose 直接报错、进程 fail-fast 退出 | 改后需 `docker compose up -d` 重建容器（`restart` 不会更新环境变量） |
 
 > **两者的关系**：是同一个共享口令的「前端侧」与「服务端侧」副本，必须相同，否则前端请求全部 401。
 > `.env` 同时被 Vite（宿主机构建）与 docker compose（运行时变量替换）读取。
@@ -167,14 +167,14 @@ cp ./server/data/tracker.db ./backup-$(date +%F).db   # 建议先 docker compose
 
 ## 8. 常见故障
 
-| 现象 | 原因/处理 |
-| --- | --- |
-| 页面数据全空且控制台 401 | `.env` 中两个值为空/不一致，或改了 token 未重新 `pnpm build` —— 按 §6 处理 |
-| 改了 `.env` 的 `TOKEN` 但接口仍认旧令牌 | `docker compose restart` 不更新环境变量 —— 用 `docker compose up -d` 重建容器 |
-| `docker compose up` 报 `TOKEN must be set` | 未建 `.env` 或未填 `TOKEN` —— 按 §3 |
-| 容器反复重启 / 日志 `Cannot find module 'express'` | 镜像不是最新（Dockerfile 已含运行时依赖安装）—— 重建镜像 |
-| 刷新后数据不在 | 挂载卷未生效 / 用了 `dist` 内置旧 DB —— 确认 `./server/data` 存在且被挂载 |
-| 宿主机 8080 端口被占用 | 改用其他宿主机端口（`ports: "8081:3000"`）后重建 |
+| 现象                                               | 原因/处理                                                                     |
+| -------------------------------------------------- | ----------------------------------------------------------------------------- |
+| 页面数据全空且控制台 401                           | `.env` 中两个值为空/不一致，或改了 token 未重新 `pnpm build` —— 按 §6 处理    |
+| 改了 `.env` 的 `TOKEN` 但接口仍认旧令牌            | `docker compose restart` 不更新环境变量 —— 用 `docker compose up -d` 重建容器 |
+| `docker compose up` 报 `TOKEN must be set`         | 未建 `.env` 或未填 `TOKEN` —— 按 §3                                           |
+| 容器反复重启 / 日志 `Cannot find module 'express'` | 镜像不是最新（Dockerfile 已含运行时依赖安装）—— 重建镜像                      |
+| 刷新后数据不在                                     | 挂载卷未生效 / 用了 `dist` 内置旧 DB —— 确认 `./server/data` 存在且被挂载     |
+| 宿主机 8080 端口被占用                             | 改用其他宿主机端口（`ports: "8081:3000"`）后重建                              |
 
 ---
 
