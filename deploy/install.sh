@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # 用户级安装：把 server.ts 交给 systemd --user 托管，并装上每日备份定时器。
+# 服务经 `bash -ic` 加载 ~/.bashrc 后运行 node（版本管理器在 rc 里初始化）。
 # 配置与单元都写在 ~/.config 下，全程不需要 sudo，不改动 /etc。
 # 用法：./deploy/install.sh [--build]
 #   --build  安装前执行 pnpm build（dist/ 缺失或前端有改动时使用）
@@ -28,7 +29,7 @@ usage() {
   PORT         监听端口，默认 9425
   BACKUP_DIR   备份输出目录，默认 <仓库>/server/data/backups
   BACKUP_KEEP  备份保留份数，默认 14
-  NODE_BIN     指定 node 可执行文件路径（默认自动探测）
+  NODE_BIN     指定 node 可执行文件路径（默认由 ~/.bashrc 的 PATH 决定）
 EOF
 }
 
@@ -70,16 +71,24 @@ export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 systemctl --user show-environment >/dev/null 2>&1 ||
   die "用户级 systemd 不可用（$XDG_RUNTIME_DIR/bus 连不上）：确认 systemd --user 已运行，或先正常登录一次"
 
-NODE_BIN="${NODE_BIN:-$(command -v node || true)}"
+# 服务用交互式 bash 加载 ~/.bashrc 后再跑 node：版本管理器（fnm 等）在 rc 里初始化，
+# 而 systemd 不经 shell、PATH 里没有 node。rc 普遍有「非交互即 return」守卫，故必须 -i。
+RUN_SHELL=/bin/bash
+NODE_BIN_OVERRIDE="${NODE_BIN:-}"
+NODE_BIN="${NODE_BIN:-$("$RUN_SHELL" -ic 'command -v node' 2>/dev/null | tail -n1 || true)}"
 if [[ -z "$NODE_BIN" && -x "$HOME/.local/share/fnm/aliases/default/bin/node" ]]; then
   NODE_BIN="$HOME/.local/share/fnm/aliases/default/bin/node"
 fi
 [[ -n "$NODE_BIN" && -x "$NODE_BIN" ]] ||
-  die "找不到 node；请安装 Node ≥ 24，或用 NODE_BIN=/path/to/node 指定"
+  die "在 .bashrc 里找不到 node；请确认 rc 初始化了 Node ≥ 24，或用 NODE_BIN=/path/to/node 指定"
 "$NODE_BIN" --input-type=module -e "await import('node:sqlite')" 2>/dev/null ||
   die "该 node 不支持 node:sqlite（需 Node ≥ 22.13，建议 ≥ 24）：$NODE_BIN"
 (cd "$REPO" && "$NODE_BIN" -e "require.resolve('express')") 2>/dev/null ||
   die "后端依赖未安装：先在仓库根执行 pnpm install"
+
+# 单元里跑的命令：显式给了 NODE_BIN 就用该路径，否则交给 .bashrc 的 PATH
+NODE_CMD="${NODE_BIN_OVERRIDE:+\"$NODE_BIN_OVERRIDE\"}"
+NODE_CMD="${NODE_CMD:-node}"
 
 [[ -f "$REPO/.env" ]] || die "缺少 $REPO/.env（需要 TOKEN 与 VITE_API_TOKEN）"
 TOKEN="$(read_env TOKEN)"
@@ -114,7 +123,7 @@ Type=simple
 WorkingDirectory=$REPO
 EnvironmentFile=$ENV_FILE
 Environment=NODE_ENV=production
-ExecStart="$NODE_BIN" "$REPO/server/server.ts"
+ExecStart=$RUN_SHELL -ic 'exec $NODE_CMD "$REPO/server/server.ts"'
 Restart=always
 RestartSec=3
 NoNewPrivileges=true
@@ -133,7 +142,7 @@ Type=oneshot
 EnvironmentFile=$ENV_FILE
 Environment=BACKUP_DIR=$BACKUP_DIR
 Environment=BACKUP_KEEP=$BACKUP_KEEP
-ExecStart="$NODE_BIN" "$REPO/deploy/backup.mjs"
+ExecStart=$RUN_SHELL -ic 'exec $NODE_CMD "$REPO/deploy/backup.mjs"'
 EOF
 
 cat >"$UNIT_DIR/${BACKUP_SERVICE}.timer" <<EOF

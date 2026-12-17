@@ -106,11 +106,12 @@ SQLite 两张表，ID 全部由服务端 `crypto.randomUUID()` 生成。
 - 启动：`onMounted` 调 `getState()`；每次增删改后重新 `load()`，以服务端数据为准；失败在页面顶部 `v-alert` 提示。
 - 日志按 `(projectID, date)` 与按 `date` 建索引（`computed`），单元格查询是 O(1) 查表，不再每格全量 `filter`；项目树同样用 `projectById` / `childrenByParent` 索引。
 - 表格：行 = 勾选的根项目及其展开的一级子项目，列 = 日期；`MAX_DEPTH = 1`，新建项目时父级候选也只列 `level < MAX_DEPTH` 的项目，避免建出看不见的层级。项目列冻结在左侧，日期列宽 96px（窄屏降到 76 / 64px），超出横向滚动。
+- 项目行：点项目名或左侧箭头折叠/展开子级；只有「有子级且 `level < MAX_DEPTH`」的行可点（其余行的名称是纯文本）。编辑 / 新建子项目 / 删除在行尾「⋯」菜单里，编辑弹窗改名称与状态。
 - 日期窗（横轴，自左向右递增）：过去 13 天（远→近）+ 今天 + 未来 `futureDays`（0 / 3 / 5 / 7 / 10 / 14，默认 7）。
 - 单元格：显示该日该项目的最后一条日志，多条时显示 `+N`；空单元格点击新增，单条点击编辑，多条打开当日列表。
 - 单日时间轴：点击日期列头，在表格下方展开整宽面板；横轴 08:00–18:00，按可见项目分行，有起止时间的日志按位置画横条，重叠时纵向错开；窗口外或无起止时间的归入「其他」；点轨道空白按 `precision`（10 / 15 / 30 分钟，默认 30）吸附新增。
 - 视觉：色值集中在 `src/styles/palette.css` 的设计令牌（`--pt-*`），组件内不写字面色值；每个根项目分配一个色相，子级更浅；卡片左侧色条按四象限（紧急+重要红、重要蓝、紧急黄、其余绿，取自 `src/lib/palette.ts`）；深色模式存 localStorage，并在 `index.html` 首屏前定主题避免闪烁。
-- 无障碍：可点的单元格 / 列头 / 项目名 / 时间条 / 「其他」条目都带 `role="button"`、`tabindex`、`aria-label` 与回车/空格处理，并有 `:focus-visible` 焦点环。
+- 无障碍：可点的单元格 / 列头 / 项目名（可展开时，附 `aria-expanded`）/ 时间条 / 「其他」条目都带 `role="button"`、`tabindex`、`aria-label` 与回车/空格处理，并有 `:focus-visible` 焦点环。
 - 无 Pinia、无路由；「随机生成数据」「清空」是测试工具，只在 `import.meta.env.DEV` 下出现，清空需二次确认。
 
 ## 7. 鉴权与令牌
@@ -123,7 +124,7 @@ SQLite 两张表，ID 全部由服务端 `crypto.randomUUID()` 生成。
 ## 8. 部署形态
 
 - `deploy/install.sh`：校验环境（systemd 与用户级总线、node、`node:sqlite`、express 可解析、`.env` 两个变量、`dist/`），写 `~/.config/project-tracker.env`（`TOKEN` / `DB_PATH` / `PORT`，权限 600），生成并启用 `~/.config/systemd/user/` 下的 `project-tracker.service` 与 `project-tracker-backup.{service,timer}`，按需开启 linger，最后轮询 `/healthz` 做健康检查。默认端口 9425，不写 `/etc`、不需要 sudo。
-- 服务单元设 `NODE_ENV=production`、`NoNewPrivileges=true`、`PrivateTmp=true`，`WantedBy=default.target`；进程处理 SIGTERM/SIGINT，先 `server.close()` 再关数据库后退出。
+- 服务单元设 `NODE_ENV=production`、`NoNewPrivileges=true`、`PrivateTmp=true`，`WantedBy=default.target`；`ExecStart=/bin/bash -ic 'exec node "<仓库>/server/server.ts"'`——systemd 不经 shell、管理器 PATH 里没有 fnm 的 node，故用交互式 bash 加载 `~/.bashrc`（`-i` 绕过 rc 的非交互守卫，`exec` 保证 MainPID 是 node、SIGTERM 直达）；进程处理 SIGTERM/SIGINT，先 `server.close()` 再关数据库后退出。
 - 日志走 pino / pino-http，结构化 JSON 行（含方法、路径、状态码、耗时），由 journald 收集（`journalctl --user -u project-tracker`）。
 - `deploy/backup.mjs`：用 `node:sqlite` 的 `backup()` 做一致性快照，按 `BACKUP_KEEP` 轮转；定时器每天 03:30，`Persistent=true`。
 - 容器相关文件（`Dockerfile` / `docker-compose.yml` / `.dockerignore`）已移除。

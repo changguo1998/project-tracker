@@ -4,13 +4,13 @@
 >
 > 目标环境：Linux（WSL2 亦可，需启用 systemd）。Windows 侧的防火墙放行、开机唤醒 WSL、WireGuard 等属于运维范畴，本文只给参考命令。
 >
-> 验证状态：`server/server.ts` 已在临时库上通过类型检查与接口往返冒烟；`deploy/install.sh` 通过 shellcheck，并以替身 `systemctl` 在临时 `XDG_CONFIG_HOME` 下演练过文件生成与命令序列，生成的单元经 `systemd-analyze --user verify` 校验；真实安装流程需在目标机首次执行时确认。
+> 验证状态：`server/server.ts` 已在临时库上通过类型检查与接口往返冒烟；`deploy/install.sh` 通过 shellcheck，并以替身 `systemctl` 在临时 `XDG_CONFIG_HOME` 下演练过文件生成与命令序列，生成的单元经 `systemd-analyze --user verify` 校验；`bash -ic` 形式的 `ExecStart` 已用 `systemd-run --user` 临时单元在临时库上实测（启动、`/healthz` 200、`stop` 时 SIGTERM 直达 node 且退出码 0）。
 
 ## 架构概览
 
 ```text
 浏览器 ──HTTP──▶ 主机 :9425
-                  └─ systemd --user → node server/server.ts
+                  └─ systemd --user → bash -ic（加载 ~/.bashrc）→ node server/server.ts
                      ├─ /api/*    REST + Bearer 鉴权
                      ├─ dist/     静态托管 + SPA fallback
                      └─ node:sqlite → server/data/tracker.db
@@ -20,13 +20,14 @@
 
 ## 1. 准备环境
 
-| 依赖        | 要求   | 说明                                                                                          |
-| ----------- | ------ | --------------------------------------------------------------------------------------------- |
-| Node        | ≥ 24   | `node:sqlite` 免 flag；可直接运行 `.ts`（原生类型擦除）                                       |
-| pnpm        | 11     | 前端构建                                                                                      |
-| systemd     | 已启用 | WSL2：在 `/etc/wsl.conf` 写入 `[boot]` + `systemd=true` 后 `wsl --shutdown`                   |
-| 用户级总线  | 可用   | `systemctl --user show-environment` 能通；非交互 shell 需有 `XDG_RUNTIME_DIR`（脚本会自动补） |
-| sqlite3 CLI | 可选   | 备份脚本不依赖它（走 `node:sqlite`）                                                          |
+| 依赖        | 要求      | 说明                                                                                                        |
+| ----------- | --------- | ----------------------------------------------------------------------------------------------------------- |
+| Node        | ≥ 24      | `node:sqlite` 免 flag；可直接运行 `.ts`（原生类型擦除）                                                     |
+| pnpm        | 11        | 前端构建                                                                                                    |
+| systemd     | 已启用    | WSL2：在 `/etc/wsl.conf` 写入 `[boot]` + `systemd=true` 后 `wsl --shutdown`                                 |
+| 用户级总线  | 可用      | `systemctl --user show-environment` 能通；非交互 shell 需有 `XDG_RUNTIME_DIR`（脚本会自动补）               |
+| `~/.bashrc` | 给出 node | 服务经 `bash -ic` 加载 rc 取 node（fnm 等版本管理器在 rc 里初始化）；rc 需能在交互式 shell 里给出 Node ≥ 24 |
+| sqlite3 CLI | 可选      | 备份脚本不依赖它（走 `node:sqlite`）                                                                        |
 
 ```bash
 pnpm install    # 前后端依赖在同一个包里
@@ -67,14 +68,27 @@ pnpm build            # 产出 dist/（构建期读取 .env 的 VITE_API_TOKEN�
 
 脚本做的事：
 
-1. 校验：非 root、systemd 已启用、用户级总线可连、node 支持 `node:sqlite`、express 可解析、`.env` 两个变量一致、`dist/index.html` 存在
+1. 校验：非 root、systemd 已启用、用户级总线可连、`bash -ic` 能从 `.bashrc` 取到 node 且支持 `node:sqlite`、express 可解析、`.env` 两个变量一致、`dist/index.html` 存在
 2. 写运行时配置 `~/.config/project-tracker.env`（权限 600）：`TOKEN` / `DB_PATH` / `PORT`
 3. 生成三个用户级单元到 `~/.config/systemd/user/`：`project-tracker.service`、`project-tracker-backup.service`、`project-tracker-backup.timer`
 4. `systemctl --user enable` + `restart` 服务，并启用备份定时器
 5. 若当前用户未开 linger，尝试 `loginctl enable-linger`（失败只打印提示，不中断安装）
 6. 轮询 `/healthz` 做健康检查，失败时打印最近 30 行日志并以非零码退出
 
-可选环境变量：`PORT`（默认 9425）、`BACKUP_DIR`（默认 `<仓库>/server/data/backups`）、`BACKUP_KEEP`（默认 14）、`NODE_BIN`（指定 node 路径；默认自动探测，优先用 fnm 的 default 别名路径）。
+可选环境变量：`PORT`（默认 9425）、`BACKUP_DIR`（默认 `<仓库>/server/data/backups`）、`BACKUP_KEEP`（默认 14）、`NODE_BIN`（显式指定 node 路径，写进单元；不给则单元里用裸 `node`，由 `.bashrc` 的 PATH 决定）。
+
+### 为什么经 `bash -ic`
+
+systemd 启动进程不经 shell，用户级管理器的 PATH 只有 `/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin`，而 fnm 等版本管理器把 node 放在家目录、靠 shell rc 注入 PATH。所以单元写成：
+
+```ini
+ExecStart=/bin/bash -ic 'exec node "<仓库>/server/server.ts"'
+```
+
+- `-i` 必需：发行版 `.bashrc` 普遍有「非交互即 `return`」守卫，`bash -c 'source ~/.bashrc'` 拿不到 node
+- `exec` 必需：bash 直接替换成 node，systemd 的 `MainPID` 就是 node，`SIGTERM` 直达进程，优雅关闭不受影响
+- 代价：每次启动日志里会多两行 `bash: cannot set terminal process group` / `no job control in this shell`（无 TTY 的正常现象，可忽略），以及加载 rc 的少量开销
+- 不想依赖 rc 时用 `NODE_BIN=/稳定路径 ./deploy/install.sh`，单元里会写死该路径
 
 常用命令（全部无需 sudo）：
 
@@ -174,7 +188,9 @@ systemctl --user start project-tracker
 | `install.sh` 报「用户级 systemd 不可用」          | `systemd --user` 没跑或 `/run/user/<uid>/bus` 不存在 —— 先正常登录一次；非交互 shell 里补 `XDG_RUNTIME_DIR` |
 | 服务起不来，日志 `TOKEN required`                 | `~/.config/project-tracker.env` 缺 `TOKEN`                                                                  |
 | 注销 / 关掉终端后服务停止                         | 未开 linger —— `loginctl enable-linger "$USER"`（见 §5）                                                    |
-| 换 Node 版本后服务启动失败                        | 安装时解析到的是带版本号的路径（如 nvm）—— 用 `NODE_BIN=<新路径> ./deploy/install.sh` 重装                  |
+| 换 Node 版本后服务启动失败                        | 只会在用 `NODE_BIN` 写死了带版本号的路径时发生 —— 去掉 `NODE_BIN` 重装，交回 `.bashrc` 决定                 |
+| 服务起不来，日志 `node: command not found` / 203  | `.bashrc` 没初始化 node，或初始化被「非交互」守卫跳过 —— 确认 `bash -ic 'command -v node'` 有输出           |
+| 日志有 `no job control in this shell`             | 交互式 bash 无 TTY 的正常提示，不影响运行（见 §4）                                                          |
 | 端口被占用                                        | `PORT=9426 ./deploy/install.sh` 重新安装                                                                    |
 
 ---

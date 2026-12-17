@@ -152,6 +152,8 @@ function columnTextColor(p: ApiProject): string {
   if (darkMode.value) return `hsl(${hue}, 65%, 82%)`;
   return `hsl(${hue}, 55%, 30%)`;
 }
+const canExpand = (p: ApiProject): boolean =>
+  hasChildren(p.id) && p.level < MAX_DEPTH;
 function toggleExpand(id: string): void {
   const s = new Set(expanded.value);
   if (s.has(id)) s.delete(id);
@@ -315,7 +317,7 @@ async function clear(): Promise<void> {
 /* ---------- 弹窗与操作 ---------- */
 interface ProjectDlg {
   open: boolean;
-  mode: "new" | "rename";
+  mode: "new" | "edit";
   id: string | null;
   name: string;
   parentID: string | null;
@@ -345,10 +347,10 @@ function openNewProject(parentID: string | null = null): void {
     status: "plan",
   };
 }
-function openRename(p: ApiProject): void {
+function openEditProject(p: ApiProject): void {
   projectDlg.value = {
     open: true,
-    mode: "rename",
+    mode: "edit",
     id: p.id,
     name: p.name,
     parentID: null,
@@ -882,7 +884,7 @@ onMounted(() => {
                         }"
                       >
                         <v-btn
-                          v-if="hasChildren(p.id) && p.level < MAX_DEPTH"
+                          v-if="canExpand(p)"
                           icon
                           size="x-small"
                           variant="plain"
@@ -898,13 +900,28 @@ onMounted(() => {
                           </v-icon>
                         </v-btn>
                         <span
-                          class="proj-name"
-                          role="button"
-                          tabindex="0"
-                          :aria-label="`重命名项目 ${p.name}`"
+                          :class="[
+                            'proj-name',
+                            { 'proj-name-toggle': canExpand(p) },
+                          ]"
+                          :role="canExpand(p) ? 'button' : undefined"
+                          :tabindex="canExpand(p) ? 0 : undefined"
+                          :aria-expanded="
+                            canExpand(p) ? expanded.has(p.id) : undefined
+                          "
+                          :aria-label="
+                            canExpand(p)
+                              ? `展开或折叠 ${p.name} 的子项目`
+                              : undefined
+                          "
                           :title="p.name"
-                          @click="openRename(p)"
-                          @keydown.enter.prevent="openRename(p)"
+                          @click="canExpand(p) && toggleExpand(p.id)"
+                          @keydown.enter.prevent="
+                            canExpand(p) && toggleExpand(p.id)
+                          "
+                          @keydown.space.prevent="
+                            canExpand(p) && toggleExpand(p.id)
+                          "
                         >
                           {{ p.name }}
                         </span>
@@ -935,9 +952,9 @@ onMounted(() => {
                             </v-list-item>
                             <v-list-item
                               prepend-icon="mdi-pencil"
-                              @click="openRename(p)"
+                              @click="openEditProject(p)"
                             >
-                              重命名
+                              编辑
                             </v-list-item>
                             <v-list-item
                               prepend-icon="mdi-delete"
@@ -1181,11 +1198,11 @@ onMounted(() => {
       </v-container>
     </v-main>
 
-    <!-- 项目：新建 / 重命名 -->
+    <!-- 项目：新建 / 编辑 -->
     <v-dialog v-model="projectDlg.open" max-width="420" persistent>
       <v-card>
         <v-card-title>
-          {{ projectDlg.mode === "new" ? "新建项目" : "重命名项目" }}
+          {{ projectDlg.mode === "new" ? "新建项目" : "编辑项目" }}
         </v-card-title>
         <v-card-text>
           <v-text-field
@@ -1655,7 +1672,6 @@ td.col-weekend {
   margin: 0 -6px;
 }
 .proj-name {
-  cursor: pointer;
   color: var(--pt-slate-700);
   font-weight: 600;
   flex: 1 1 auto;
@@ -1664,7 +1680,10 @@ td.col-weekend {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.proj-name:hover {
+.proj-name-toggle {
+  cursor: pointer;
+}
+.proj-name-toggle:hover {
   color: var(--pt-blue-700);
 }
 .proj-more {
@@ -2065,7 +2084,7 @@ html.dark .confirm-text,
 html.dark .day-summary {
   color: var(--pt-slate-200);
 }
-html.dark .proj-name:hover {
+html.dark .proj-name-toggle:hover {
   color: var(--pt-blue-300);
 }
 html.dark .danger-item {
@@ -2212,7 +2231,7 @@ html.dark .tl-none {
 
 /* ---------- 键盘焦点可见 ---------- */
 .date-head:focus-visible,
-.proj-name:focus-visible,
+.proj-name-toggle:focus-visible,
 td.cell:focus-visible,
 .inline-add:focus-visible,
 .tl-track:focus-visible,
@@ -2222,7 +2241,7 @@ td.cell:focus-visible,
   outline-offset: -2px;
 }
 html.dark .date-head:focus-visible,
-html.dark .proj-name:focus-visible,
+html.dark .proj-name-toggle:focus-visible,
 html.dark td.cell:focus-visible,
 html.dark .inline-add:focus-visible,
 html.dark .tl-track:focus-visible,
