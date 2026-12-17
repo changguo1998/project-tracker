@@ -1,15 +1,36 @@
-import express from "express";
-import { DatabaseSync } from "node:sqlite";
+import express, {
+  type ErrorRequestHandler,
+  type Request,
+  type Response,
+} from "express";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import crypto from "node:crypto";
 import path from "node:path";
 import fs from "node:fs";
+import type { ApiLog, ApiProject, TaskStatus } from "../src/types/main.ts";
 
 // TOKEN fail-fast：必须在任何 DB 初始化/服务启动之前
-if (!process.env.TOKEN) {
+const TOKEN = process.env.TOKEN;
+if (!TOKEN) {
   console.error("TOKEN required");
   process.exit(1);
 }
-const TOKEN = process.env.TOKEN;
+
+/** logs 表的原始行：tags 是 JSON 字符串，布尔列是 0/1/NULL */
+interface LogRow {
+  id: string;
+  projectID: string;
+  date: string;
+  summary: string;
+  detail: string;
+  category: string | null;
+  tags: string | null;
+  timeStart: string | null;
+  timeEnd: string | null;
+  done: number | null;
+  urgent: number | null;
+  important: number | null;
+}
 
 // ---------- DB ----------
 const DB_PATH = process.env.DB_PATH || "./server/data/tracker.db";
@@ -48,8 +69,7 @@ if (!logCols.includes("timeStart"))
   db.exec("ALTER TABLE logs ADD COLUMN timeStart TEXT");
 if (!logCols.includes("timeEnd"))
   db.exec("ALTER TABLE logs ADD COLUMN timeEnd TEXT");
-if (!logCols.includes("done"))
-  db.exec("ALTER TABLE logs ADD COLUMN done INTEGER");
+if (!logCols.includes("done")) db.exec("ALTER TABLE logs ADD COLUMN done INTEGER");
 if (!logCols.includes("urgent"))
   db.exec("ALTER TABLE logs ADD COLUMN urgent INTEGER");
 if (!logCols.includes("important"))
@@ -65,13 +85,19 @@ if (!projCols.includes("status"))
 // 存量数据默认状态
 db.exec("UPDATE projects SET status = 'plan' WHERE status IS NULL");
 
-const VALID_STATUS = new Set(["plan", "progress", "failed", "done", "delay"]);
+const VALID_STATUS = new Set<TaskStatus>([
+  "plan",
+  "progress",
+  "failed",
+  "done",
+  "delay",
+]);
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
-const now = () => new Date().toISOString();
-const bodyError = (msg) => ({ error: msg });
+const now = (): string => new Date().toISOString();
+const bodyError = (msg: string): { error: string } => ({ error: msg });
 
 // 事务包装
-function tx(fn) {
+function tx<T>(fn: () => T): T {
   db.exec("BEGIN");
   try {
     const r = fn();
@@ -106,38 +132,39 @@ app.use("/api", (req, res, next) => {
 // ---------- 七条 API 路由 ----------
 
 // GET /api/state
-app.get("/api/state", (_req, res) => {
+app.get("/api/state", (_req: Request, res: Response) => {
   const projects = db
     .prepare(
       "SELECT id, parentID, name, level, status FROM projects ORDER BY name",
     )
-    .all();
-  const parseTags = (t) => {
+    .all() as unknown as ApiProject[];
+  const parseTags = (t: string | null): string[] => {
     if (t == null) return [];
     try {
-      const a = JSON.parse(t);
+      const a: unknown = JSON.parse(t);
       return Array.isArray(a) ? a : [];
     } catch {
       return [];
     }
   };
-  const logs = db
-    .prepare(
-      "SELECT id, projectID, date, summary, detail, category, tags, timeStart, timeEnd, done, urgent, important FROM logs ORDER BY date",
-    )
-    .all()
-    .map((l) => ({
-      ...l,
-      tags: parseTags(l.tags),
-      done: !!l.done,
-      urgent: !!l.urgent,
-      important: !!l.important,
-    }));
+  const logs: ApiLog[] = (
+    db
+      .prepare(
+        "SELECT id, projectID, date, summary, detail, category, tags, timeStart, timeEnd, done, urgent, important FROM logs ORDER BY date",
+      )
+      .all() as unknown as LogRow[]
+  ).map((l) => ({
+    ...l,
+    tags: parseTags(l.tags),
+    done: !!l.done,
+    urgent: !!l.urgent,
+    important: !!l.important,
+  }));
   res.json({ projects, logs });
 });
 
 // POST /api/projects
-app.post("/api/projects", (req, res) => {
+app.post("/api/projects", (req: Request, res: Response) => {
   const b = req.body || {};
   if (typeof b !== "object" || Array.isArray(b))
     return res.status(400).json(bodyError("name: 必须是对象"));
@@ -161,7 +188,7 @@ app.post("/api/projects", (req, res) => {
       return res
         .status(400)
         .json(bodyError(`parentID: 项目 ${b.parentID} 不存在`));
-    level = parent.level + 1;
+    level = (parent.level as number) + 1;
   } else {
     b.parentID = null; // 缺失/空/显式 null 一律视为根级
   }
@@ -173,23 +200,29 @@ app.post("/api/projects", (req, res) => {
     return res.status(400).json(bodyError("invalid status"));
 
   const id = crypto.randomUUID();
-  const status = b.status ?? "plan";
+  const status: TaskStatus = b.status ?? "plan";
   db.prepare(
     "INSERT INTO projects(id, parentID, name, level, status, updatedAt) VALUES (?,?,?,?,?,?)",
   ).run(id, b.parentID, b.name, level, status, now());
-  const project = { id, parentID: b.parentID, name: b.name, level, status };
+  const project: ApiProject = {
+    id,
+    parentID: b.parentID,
+    name: b.name,
+    level,
+    status,
+  };
   res.status(201).json({ id, project });
 });
 
 // PATCH /api/projects/:id（name / status 均可选，至少一项）
-app.patch("/api/projects/:id", (req, res) => {
+app.patch("/api/projects/:id", (req: Request, res: Response) => {
   const b = req.body || {};
   if (typeof b !== "object" || Array.isArray(b))
     return res.status(400).json(bodyError("name: 必须是对象"));
   if (Object.keys(b).length === 0)
     return res.status(400).json(bodyError("无字段可更新"));
 
-  const fields = {};
+  const fields: Record<string, unknown> = {};
   if ("name" in b) fields.name = b.name;
   if ("status" in b) fields.status = b.status;
   if (Object.keys(fields).length === 0)
@@ -200,7 +233,10 @@ app.patch("/api/projects/:id", (req, res) => {
   ) {
     return res.status(400).json(bodyError("name: 必填字符串"));
   }
-  if ("status" in fields && !VALID_STATUS.has(fields.status)) {
+  if (
+    "status" in fields &&
+    !VALID_STATUS.has(fields.status as TaskStatus)
+  ) {
     return res.status(400).json(bodyError("invalid status"));
   }
 
@@ -214,17 +250,17 @@ app.patch("/api/projects/:id", (req, res) => {
     .join(", ");
   db.prepare(
     `UPDATE projects SET ${assignments}, updatedAt = ? WHERE id = ?`,
-  ).run(...Object.values(fields), now(), req.params.id);
+  ).run(...(Object.values(fields) as SQLInputValue[]), now(), req.params.id);
   const row = db
     .prepare(
       "SELECT id, parentID, name, level, status FROM projects WHERE id = ?",
     )
-    .get(req.params.id);
+    .get(req.params.id) as unknown as ApiProject;
   res.json({ project: row });
 });
 
 // DELETE /api/projects/:id（单事务级联删子树 + 关联 logs）
-app.delete("/api/projects/:id", (req, res) => {
+app.delete("/api/projects/:id", (req: Request, res: Response) => {
   const root = db
     .prepare("SELECT id FROM projects WHERE id = ?")
     .get(req.params.id);
@@ -232,28 +268,30 @@ app.delete("/api/projects/:id", (req, res) => {
 
   let deleted = 0;
   tx(() => {
-    const ids = db
-      .prepare(
-        `WITH RECURSIVE subtree(id) AS (
+    const ids = (
+      db
+        .prepare(
+          `WITH RECURSIVE subtree(id) AS (
         SELECT id FROM projects WHERE id = ?
         UNION ALL
         SELECT p.id FROM projects p JOIN subtree s ON p.parentID = s.id
       ) SELECT id FROM subtree`,
-      )
-      .all(req.params.id)
-      .map((r) => r.id);
+        )
+        .all(req.params.id) as unknown as { id: string }[]
+    ).map((r) => r.id);
 
     const ph = ids.map(() => "?").join(",");
     db.prepare(`DELETE FROM logs WHERE projectID IN (${ph})`).run(...ids);
-    deleted = db
-      .prepare(`DELETE FROM projects WHERE id IN (${ph})`)
-      .run(...ids).changes;
+    deleted = Number(
+      db.prepare(`DELETE FROM projects WHERE id IN (${ph})`).run(...ids)
+        .changes,
+    );
   });
   res.json({ deleted });
 });
 
 // POST /api/logs
-app.post("/api/logs", (req, res) => {
+app.post("/api/logs", (req: Request, res: Response) => {
   const b = req.body || {};
   if (typeof b !== "object" || Array.isArray(b))
     return res.status(400).json(bodyError("projectID: 必须是对象"));
@@ -282,7 +320,8 @@ app.post("/api/logs", (req, res) => {
     return res.status(400).json(bodyError("category: 类型错误"));
   if (
     b.tags !== undefined &&
-    (!Array.isArray(b.tags) || b.tags.some((t) => typeof t !== "string"))
+    (!Array.isArray(b.tags) ||
+      b.tags.some((t: unknown) => typeof t !== "string"))
   )
     return res.status(400).json(bodyError("tags: 字符串数组"));
   if (
@@ -332,7 +371,7 @@ app.post("/api/logs", (req, res) => {
     important,
     now(),
   );
-  const log = {
+  const log: ApiLog = {
     id,
     projectID: b.projectID,
     date: b.date,
@@ -350,7 +389,7 @@ app.post("/api/logs", (req, res) => {
 });
 
 // PATCH /api/logs/:id（覆盖语义：提供哪些字段就覆盖哪些）
-app.patch("/api/logs/:id", (req, res) => {
+app.patch("/api/logs/:id", (req: Request, res: Response) => {
   const b = req.body || {};
   if (typeof b !== "object" || Array.isArray(b))
     return res.status(400).json(bodyError("status: 必须是对象"));
@@ -362,7 +401,7 @@ app.patch("/api/logs/:id", (req, res) => {
     .get(req.params.id);
   if (!existing) return res.status(404).json(bodyError("not found"));
 
-  const fields = {};
+  const fields: Record<string, unknown> = {};
   for (const key of [
     "date",
     "summary",
@@ -407,7 +446,7 @@ app.patch("/api/logs/:id", (req, res) => {
   if (
     "tags" in fields &&
     (!Array.isArray(fields.tags) ||
-      fields.tags.some((t) => typeof t !== "string"))
+      fields.tags.some((t: unknown) => typeof t !== "string"))
   )
     return res.status(400).json(bodyError("tags: 字符串数组"));
   if (
@@ -422,7 +461,11 @@ app.patch("/api/logs/:id", (req, res) => {
     (typeof fields.timeEnd !== "string" || !TIME_RE.test(fields.timeEnd))
   )
     return res.status(400).json(bodyError("timeEnd: 格式应为 HH:mm"));
-  if (fields.timeStart && fields.timeEnd && fields.timeEnd < fields.timeStart)
+  if (
+    fields.timeStart &&
+    fields.timeEnd &&
+    (fields.timeEnd as string) < (fields.timeStart as string)
+  )
     return res.status(400).json(bodyError("timeEnd: 不能早于 timeStart"));
   if ("done" in fields && typeof fields.done !== "boolean")
     return res.status(400).json(bodyError("done: 布尔"));
@@ -439,7 +482,7 @@ app.patch("/api/logs/:id", (req, res) => {
     .map((k) => `${k} = ?`)
     .join(", ");
   db.prepare(`UPDATE logs SET ${assignments}, updatedAt = ? WHERE id = ?`).run(
-    ...Object.values(fields),
+    ...(Object.values(fields) as SQLInputValue[]),
     now(),
     req.params.id,
   );
@@ -447,27 +490,26 @@ app.patch("/api/logs/:id", (req, res) => {
     .prepare(
       "SELECT id, projectID, date, summary, detail, category, tags, timeStart, timeEnd, done, urgent, important FROM logs WHERE id = ?",
     )
-    .get(req.params.id);
-  let tagsArr = [];
+    .get(req.params.id) as unknown as LogRow;
+  let tagsArr: string[] = [];
   try {
-    const a = JSON.parse(row.tags);
+    const a: unknown = JSON.parse(row.tags as string);
     if (Array.isArray(a)) tagsArr = a;
   } catch {
     // 历史脏数据，按空标签处理
   }
-  res.json({
-    log: {
-      ...row,
-      tags: tagsArr,
-      done: !!row.done,
-      urgent: !!row.urgent,
-      important: !!row.important,
-    },
-  });
+  const log: ApiLog = {
+    ...row,
+    tags: tagsArr,
+    done: !!row.done,
+    urgent: !!row.urgent,
+    important: !!row.important,
+  };
+  res.json({ log });
 });
 
 // DELETE /api/logs/:id
-app.delete("/api/logs/:id", (req, res) => {
+app.delete("/api/logs/:id", (req: Request, res: Response) => {
   const existing = db
     .prepare("SELECT id FROM logs WHERE id = ?")
     .get(req.params.id);
@@ -480,18 +522,21 @@ app.delete("/api/logs/:id", (req, res) => {
 const DIST_DIR = path.resolve(import.meta.dirname, "../dist");
 if (fs.existsSync(DIST_DIR)) {
   app.use(express.static(DIST_DIR));
-  app.get("*", (_req, res) => res.sendFile(path.join(DIST_DIR, "index.html")));
+  app.get("*", (_req: Request, res: Response) =>
+    res.sendFile(path.join(DIST_DIR, "index.html")),
+  );
 } else {
   console.warn(`dist 不存在于 ${DIST_DIR}，仅 API 可用`);
 }
 
 // 非法 JSON body 统一 400 JSON 错误体
-app.use((err, _req, res, next) => {
+const jsonErrorHandler: ErrorRequestHandler = (err, _req, res, next) => {
   if (err && err.type === "entity.parse.failed") {
     return res.status(400).json(bodyError("invalid JSON"));
   }
   next(err);
-});
+};
+app.use(jsonErrorHandler);
 
 // ---------- 启动 ----------
 const PORT = process.env.PORT || 3000;
