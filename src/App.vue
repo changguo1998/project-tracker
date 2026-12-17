@@ -152,14 +152,24 @@ const visibleProjects = computed<ApiProject[]>(() => {
 /* ---------- 可见列数：窗格宽度 ÷ 最小列宽，列宽再拉伸填满 ---------- */
 const tableScroll = ref<HTMLElement | null>(null);
 let colObserver: ResizeObserver | null = null;
-function measureCols(): void {
+/** 项目列宽：null 表示用 CSS 断点默认值，拖动后改为显式像素 */
+const PROJ_W_MIN = 96;
+const projColW = ref<number | null>(null);
+const projWActual = ref(190);
+const projWMax = ref(600);
+const minColPx = (el: HTMLElement): number =>
+  parseFloat(getComputedStyle(el).getPropertyValue("--col-min")) || 96;
+function measureCols(projW?: number): void {
   const el = tableScroll.value;
   if (!el) return;
-  const proj = el.querySelector<HTMLElement>("th.proj-col");
-  const min =
-    parseFloat(getComputedStyle(el).getPropertyValue("--col-min")) || 96;
-  const avail = el.clientWidth - (proj?.offsetWidth ?? 0);
-  colsVisible.value = Math.max(3, Math.floor(avail / min));
+  const w =
+    projW ?? el.querySelector<HTMLElement>("th.proj-col")?.offsetWidth ?? 0;
+  projWActual.value = w;
+  projWMax.value = Math.max(PROJ_W_MIN, el.clientWidth - 3 * minColPx(el));
+  colsVisible.value = Math.max(
+    3,
+    Math.floor((el.clientWidth - w) / minColPx(el)),
+  );
 }
 watch(
   () => visibleProjects.value.length > 0,
@@ -168,13 +178,55 @@ watch(
     await nextTick();
     measureCols();
     if (!colObserver && tableScroll.value) {
-      colObserver = new ResizeObserver(measureCols);
+      colObserver = new ResizeObserver(() => measureCols());
       colObserver.observe(tableScroll.value);
     }
   },
   { immediate: true, flush: "post" },
 );
 onBeforeUnmount(() => colObserver?.disconnect());
+
+/* ---------- 项目列宽：拖动列头右缘调整，双击复位 ---------- */
+const projWVar = computed(() =>
+  projColW.value === null ? {} : { "--proj-w": `${projColW.value}px` },
+);
+function setProjWidth(w: number): void {
+  const clamped = Math.round(Math.min(projWMax.value, Math.max(PROJ_W_MIN, w)));
+  projColW.value = clamped;
+  measureCols(clamped);
+}
+function resetProjWidth(): void {
+  projColW.value = null;
+  void nextTick().then(() => measureCols());
+}
+let gripDragging = false;
+let gripStartX = 0;
+let gripStartW = 0;
+function onGripDown(e: PointerEvent): void {
+  const el = tableScroll.value;
+  const th = el?.querySelector<HTMLElement>("th.proj-col");
+  if (!th) return;
+  gripDragging = true;
+  gripStartX = e.clientX;
+  gripStartW = th.offsetWidth;
+  (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  e.preventDefault();
+}
+function onGripMove(e: PointerEvent): void {
+  if (!gripDragging) return;
+  setProjWidth(gripStartW + e.clientX - gripStartX);
+}
+function onGripUp(e: PointerEvent): void {
+  if (!gripDragging) return;
+  gripDragging = false;
+  (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+}
+function onGripKey(e: KeyboardEvent): void {
+  const step = e.key === "ArrowLeft" ? -8 : e.key === "ArrowRight" ? 8 : 0;
+  if (!step) return;
+  e.preventDefault();
+  setProjWidth(projWActual.value + step);
+}
 
 /* ---------- 项目列配色：同族同色系，层级递浅 ---------- */
 /** 找到项目所属根（沿 parentID 上溯） */
@@ -785,16 +837,7 @@ onMounted(() => {
           >
             <v-icon>mdi-arrow-expand-all</v-icon>
           </v-btn>
-          <v-btn
-            variant="outlined"
-            :disabled="busy"
-            prepend-icon="mdi-plus"
-            @click="openNewProject(null)"
-          >
-            新建项目
-          </v-btn>
-
-          <v-divider vertical class="mx-2" />
+          <v-divider v-if="isDev" vertical class="mx-2" />
 
           <div v-if="isDev" class="test-group">
             <span class="test-label">测试</span>
@@ -843,9 +886,16 @@ onMounted(() => {
             mdi-calendar-blank-outline
           </v-icon>
           <div class="empty-title">还没有数据</div>
-          <div class="empty-sub">
-            点击右上角「新建项目」或「随机生成数据」开始
-          </div>
+          <div class="empty-sub">新建第一个项目开始记录</div>
+          <v-btn
+            class="empty-action"
+            variant="outlined"
+            prepend-icon="mdi-plus"
+            :disabled="busy"
+            @click="openNewProject(null)"
+          >
+            新建项目
+          </v-btn>
         </v-card>
 
         <template v-else>
@@ -885,10 +935,43 @@ onMounted(() => {
           </v-card>
           <v-card v-else class="table-card">
             <div ref="tableScroll" class="table-scroll">
-              <table class="gantt">
+              <table class="gantt" :style="projWVar">
                 <thead>
                   <tr>
-                    <th class="proj-col" scope="col">项目</th>
+                    <th class="proj-col" scope="col">
+                      <div
+                        class="proj-th-add"
+                        role="button"
+                        tabindex="0"
+                        aria-label="新建项目"
+                        title="新建项目"
+                        @click="openNewProject(null)"
+                        @keydown.enter.prevent="openNewProject(null)"
+                        @keydown.space.prevent="openNewProject(null)"
+                      >
+                        <span>项目</span>
+                        <v-icon size="16" class="proj-th-plus">
+                          mdi-plus
+                        </v-icon>
+                      </div>
+                      <span
+                        class="col-grip"
+                        role="separator"
+                        aria-orientation="vertical"
+                        tabindex="0"
+                        :aria-valuenow="projWActual"
+                        :aria-valuemin="PROJ_W_MIN"
+                        :aria-valuemax="projWMax"
+                        aria-label="调整项目列宽度"
+                        title="拖动调整列宽，双击复位（左右方向键微调）"
+                        @pointerdown="onGripDown"
+                        @pointermove="onGripMove"
+                        @pointerup="onGripUp"
+                        @pointercancel="onGripUp"
+                        @keydown="onGripKey"
+                        @dblclick="resetProjWidth"
+                      />
+                    </th>
                     <th
                       v-for="d in dates"
                       :key="d"
@@ -1664,6 +1747,9 @@ onMounted(() => {
   text-align: center;
   color: var(--pt-slate-500);
 }
+.empty-action {
+  margin-top: 16px;
+}
 .empty-title {
   font-size: 17px;
   font-weight: 600;
@@ -1726,13 +1812,30 @@ tbody tr:hover td {
   position: sticky;
   left: 0;
   z-index: 5;
-  width: 190px;
-  min-width: 190px;
-  max-width: 190px;
+  width: var(--proj-w, 190px);
+  min-width: var(--proj-w, 190px);
+  max-width: var(--proj-w, 190px);
   box-sizing: border-box;
   background: var(--pt-slate-50);
   border-left: 4px solid transparent;
   border-right: 1px solid var(--pt-slate-300) !important;
+}
+.col-grip {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 7px;
+  height: 100%;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+  z-index: 9;
+}
+.col-grip:hover,
+.col-grip:focus-visible {
+  background: var(--pt-blue-600);
+  opacity: 0.35;
+  outline: none;
 }
 tr.row-child .proj-col {
   background: var(--pt-slate-100);
@@ -1740,6 +1843,21 @@ tr.row-child .proj-col {
 /* 日期列：宽度由 table-layout: fixed 均分剩余空间 */
 .date-th {
   padding: 0;
+}
+.proj-th-add {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+.proj-th-add:hover {
+  color: var(--pt-blue-700);
+}
+.proj-th-plus {
+  opacity: 0.5;
+}
+.proj-th-add:hover .proj-th-plus {
+  opacity: 1;
 }
 .date-head {
   display: flex;
@@ -2215,6 +2333,9 @@ html.dark .day-summary {
 html.dark .proj-name-toggle:hover {
   color: var(--pt-blue-300);
 }
+html.dark .proj-th-add:hover {
+  color: var(--pt-blue-300);
+}
 html.dark .range-label {
   color: var(--pt-slate-300);
 }
@@ -2366,6 +2487,7 @@ html.dark .tl-none {
 
 /* ---------- 键盘焦点可见 ---------- */
 .date-head:focus-visible,
+.proj-th-add:focus-visible,
 .proj-name-toggle:focus-visible,
 td.cell:focus-visible,
 .inline-add:focus-visible,
@@ -2376,6 +2498,7 @@ td.cell:focus-visible,
   outline-offset: -2px;
 }
 html.dark .date-head:focus-visible,
+html.dark .proj-th-add:focus-visible,
 html.dark .proj-name-toggle:focus-visible,
 html.dark td.cell:focus-visible,
 html.dark .inline-add:focus-visible,
@@ -2399,9 +2522,9 @@ html.dark .tl-other-item:focus-visible {
     max-height: calc(100vh - 340px);
   }
   .proj-col {
-    width: 132px;
-    min-width: 132px;
-    max-width: 132px;
+    width: var(--proj-w, 132px);
+    min-width: var(--proj-w, 132px);
+    max-width: var(--proj-w, 132px);
   }
   .tl-proj {
     width: 110px;
@@ -2419,9 +2542,9 @@ html.dark .tl-other-item:focus-visible {
     --col-min: 64px;
   }
   .proj-col {
-    width: 104px;
-    min-width: 104px;
-    max-width: 104px;
+    width: var(--proj-w, 104px);
+    min-width: var(--proj-w, 104px);
+    max-width: var(--proj-w, 104px);
   }
   .tl-proj {
     width: 84px;

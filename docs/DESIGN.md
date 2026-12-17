@@ -105,8 +105,10 @@ SQLite 两张表，ID 全部由服务端 `crypto.randomUUID()` 生成。
 - `src/App.vue` 承载界面与派生状态；纯逻辑抽到 `src/lib/`（`datetime` 日期范围、`logIndex` 日志索引、`timeline` 时间轴几何、`palette` 配色、`sampleData` 示例数据池），各自带 Vitest 单测。`src/api.ts` 是唯一网络出口（自动带 Bearer）；`src/types/main.ts` 定义 `TaskStatus`、`ApiProject`、`ApiLog`，后端 `server/server.ts` 以 `import type` 复用同一份类型，接口契约只有一处定义。
 - 启动：`onMounted` 调 `getState()`；每次增删改后重新 `load()`，以服务端数据为准；失败在页面顶部 `v-alert` 提示。
 - 日志按 `(projectID, date)` 与按 `date` 建索引（`computed`），单元格查询是 O(1) 查表，不再每格全量 `filter`；项目树同样用 `projectById` / `childrenByParent` 索引。
-- 表格：行 = 勾选的根项目及其展开的一级子项目，列 = 日期；`MAX_DEPTH = 1`，新建项目时父级候选也只列 `level < MAX_DEPTH` 的项目，避免建出看不见的层级。项目列冻结在左侧（190px，窄屏 132 / 104px）；表格 `table-layout: fixed` + `width: 100%`，日期列均分剩余宽度，容器 `overflow-x: hidden`，**没有横向滚动条**。
+- 表格：行 = 勾选的根项目及其展开的一级子项目，列 = 日期；`MAX_DEPTH = 1`，新建项目时父级候选也只列 `level < MAX_DEPTH` 的项目，避免建出看不见的层级。项目列冻结在左侧（默认 190px，窄屏 132 / 104px）；表格 `table-layout: fixed` + `width: 100%`，日期列均分剩余宽度，容器 `overflow-x: hidden`，**没有横向滚动条**。
+- 项目列宽可调：拖动列头右缘的把手（`role="separator"`，`aria-valuenow/min/max`，左右方向键 ±8px，双击复位）。宽度写入表格上的 `--proj-w`，CSS 用 `var(--proj-w, 断点默认值)`，未拖动时仍随断点走。钳制在 96px ~ `窗格宽 − 3 × 最小列宽`（保证日期区至少 3 列），每次调整同步重算 `colsVisible`。宽度不跨会话记忆。
 - 项目行：点项目名或左侧箭头折叠/展开子级；只有「有子级且 `level < MAX_DEPTH`」的行可点（其余行的名称是纯文本）。编辑 / 新建子项目 / 删除在行尾「⋯」菜单里，编辑弹窗改名称与状态。
+- 新建根项目：点表格「项目 +」列标题（`role="button"`，回车/空格同效）；工具栏不再放新建按钮。库为空时表格不渲染，改由空状态里的「新建项目」按钮兜底。
 - 显示范围（横轴，自左向右递增）：由两个参数决定——`rangeStart`（起始日相对今天的天数偏移）与 `colsVisible`（可见列数）。`dates = buildDateRange(rangeStart, rangeStart + colsVisible - 1)`，不预设过去/未来上限。
 - `colsVisible` 由窗格宽度实算：`floor((容器宽 − 项目列宽) / --col-min)`，`--col-min` 为 96px（窄屏 76 / 64px），下限 3 列；`ResizeObserver` 监听窗格尺寸变化重算。列宽随即可见列数均分，恰好填满，不留空隙也不溢出。
 - 日期导航：表格下方一条导航栏，左右两角各两个按钮——外侧 `«` `»` 翻页（平移 `colsVisible`，整屏不重叠），内侧 `‹` `›` 平移 `STEP = 7` 天；都只改 `rangeStart`，可无限往过去或未来翻。「跳转」下拉（今天 / +3 / +5 / +7 / +10 / +14 天）把 `rangeStart` 设为 `n - 1`，使目标日落在可见第 2 列。初始 `rangeStart = -1`，即「昨天打头、今天第 2 列」。范围不跨会话记忆，每次打开都回到今天。
