@@ -12,18 +12,21 @@
 
 ## 技术栈
 
-| 层   | 选型                                                              |
-| ---- | ----------------------------------------------------------------- |
+| 层   | 选型                                                           |
+| ---- | -------------------------------------------------------------- |
 | 前端 | Vue 3.5 + TypeScript + Vite 8 + Vuetify 4（`src/App.vue` 单文件） |
-| 后端 | Node 24 + Express 4 + `node:sqlite`（零原生依赖）                 |
-| 鉴权 | 共享口令（`Authorization: Bearer <TOKEN>`）                       |
-| 部署 | Docker 单容器：运行时镜像 + 挂载 `dist/` 与 `server/server.js`    |
+| 后端 | Node 24 + TypeScript + Express 4 + `node:sqlite`（零原生依赖） |
+| 鉴权 | 共享口令（`Authorization: Bearer <TOKEN>`）                    |
+| 部署 | 裸机 Node 进程 + systemd（`deploy/install.sh`），不使用容器    |
+
+后端 TypeScript 由 Node 原生类型擦除直接运行，不产出编译产物，类型检查走 `tsc --noEmit`；前后端共用 `src/types/main.ts` 里的接口类型。
 
 ## 目录
 
 ```text
-src/        App.vue（界面与交互）、api.ts（fetch 封装）、types/main.ts（类型）
-server/     server.js（鉴权 + REST + 静态托管 + SQLite）、data/（数据库文件）
+src/        App.vue（界面与交互）、api.ts（fetch 封装）、types/main.ts（前后端共用的接口类型）
+server/     server.ts（鉴权 + REST + 静态托管 + SQLite）、tsconfig.json、data/（数据库文件）
+deploy/     install.sh（systemd 安装与每日备份定时器）、backup.mjs（备份脚本）
 scripts/    roundtrip-test.mjs（API 往返冒烟）
 docs/       DESIGN.md（架构/数据模型/API）、DEPLOY.md（部署）、IMPLEMENTATION-PLAN.md（历史计划）
 ```
@@ -34,12 +37,13 @@ docs/       DESIGN.md（架构/数据模型/API）、DEPLOY.md（部署）、IMP
 
 ```bash
 pnpm install
-cp .env.example .env     # 两个变量填同一个随机串
+npm install --prefix server   # 后端运行时依赖（express）
+cp .env.example .env          # 两个变量填同一个随机串
 ```
 
 ```bash
 # 终端 1：后端（TOKEN 换成 .env 中的值）
-TOKEN=testtoken node server/server.js
+TOKEN=testtoken node server/server.ts
 
 # 终端 2：前端；Vite 将 /api 代理到 localhost:3000
 pnpm dev
@@ -47,21 +51,21 @@ pnpm dev
 
 浏览器打开 `http://localhost:5173`。
 
-## 构建与部署
+## 类型检查与构建
 
 ```bash
-pnpm build                    # 产出 dist/（构建期读取 .env 的 VITE_API_TOKEN）
-docker compose up -d --build  # 首次启动
+pnpm typecheck:server   # 后端：tsc -p server/tsconfig.json --noEmit
+pnpm build              # 前端：vue-tsc -b && vite build，产出 dist/
 ```
 
-日常改动：
+## 部署
 
 ```bash
-pnpm build                    # 改前端：重新生成 dist/，挂载实时生效
-docker compose restart        # 改 server.js：重启加载
+pnpm install && pnpm build   # 构建期读取 .env 的 VITE_API_TOKEN
+./deploy/install.sh          # 装 systemd 服务与每日备份定时器（加 --build 会先重新构建前端）
 ```
 
-云服务器、HTTPS、令牌轮换与数据备份见 [`docs/DEPLOY.md`](docs/DEPLOY.md)。
+局域网 / WireGuard 访问、令牌轮换、备份恢复与排障见 [`docs/DEPLOY.md`](docs/DEPLOY.md)。
 
 ## 接口冒烟
 

@@ -1,22 +1,34 @@
-# 部署指南（Docker / 云服务器）
+# 部署指南（裸机 / systemd）
 
-> 部署形态：宿主机 `pnpm build` 产出 `dist/`，运行时镜像只装后端依赖，`dist/` 与 `server/server.js` 由 compose 挂载进容器（见 §4）。此前的多阶段镜像方案已在 Windows Docker Desktop（WSL2）完成部署演练（2026-09-16）；挂载模式改动见 2026-09-17 提交。公网域名 / HTTPS 相关步骤需在云服务器上按对应小节操作，未在公网环境实测。
+> 部署形态：宿主机 `pnpm build` 产出 `dist/`，`node server/server.ts` 由 systemd 托管，同一进程提供 `/api/*` REST 与 `dist/` 静态托管；SQLite 数据文件落在 `./server/data/tracker.db`，重启不丢。不使用容器（`Dockerfile` / `docker-compose.yml` / `.dockerignore` 已移除）。
+>
+> 目标环境：Linux（WSL2 亦可，需启用 systemd）。Windows 侧的防火墙放行、开机唤醒 WSL、WireGuard 等属于运维范畴，本文只给参考命令。
+>
+> 验证状态：`server/server.ts` 已在临时库上通过类型检查与接口往返冒烟；`deploy/install.sh` 通过语法检查，systemd 安装流程需在目标机首次执行时确认。
 
 ## 架构概览
 
-`docker compose up` 启动单个容器：`node server/server.js` 同时承担静态托管（`dist/`，即前端构建产物）与 `/api/*` REST 服务；SQLite 数据文件落在宿主机 `./server/data/tracker.db`（挂载到容器 `/data`），重启不丢。宿主机 `8080` 端口对外映射到容器 `3000`。前端 `dist/` 在宿主机 `pnpm build` 生成后挂载进容器，镜像本身只装后端依赖。
-
-## 1. 安装 Docker
-
-本机为 Windows Docker Desktop + WSL2 集成（`docker version` 可见 Server: Docker Desktop）。云服务器（Ubuntu/Debian）一键安装：
-
-```bash
-curl -fsSL https://get.docker.com | sh       # 已实测（Docker Desktop 另见官方文档）；云服务器用此脚本
-sudo systemctl enable --now docker
-docker --version                             # 验证安装
+```text
+浏览器 ──HTTP──▶ 主机 :8080
+                  └─ systemd → node server/server.ts
+                     ├─ /api/*    REST + Bearer 鉴权
+                     ├─ dist/     静态托管 + SPA fallback
+                     └─ node:sqlite → server/data/tracker.db
 ```
 
-> 云服务器厂商（阿里云/腾讯云/AWS 等）的镜像市场一般也提供预装 Docker 的系统镜像，可省去本步。
+## 1. 准备环境
+
+| 依赖        | 要求   | 说明                                                              |
+| ----------- | ------ | ----------------------------------------------------------------- |
+| Node        | ≥ 24   | `node:sqlite` 免 flag；可直接运行 `.ts`（原生类型擦除）           |
+| pnpm        | 11     | 前端构建                                                          |
+| systemd     | 已启用 | WSL2：在 `/etc/wsl.conf` 写入 `[boot]` + `systemd=true` 后 `wsl --shutdown` |
+| sqlite3 CLI | 可选   | 备份脚本不依赖它（走 `node:sqlite`）                              |
+
+```bash
+pnpm install                 # 前端依赖
+npm install --prefix server  # 后端运行时依赖（express）
+```
 
 ## 2. 拉取代码并进入项目根目录
 
@@ -30,152 +42,112 @@ cd project-tracker
 从模板复制，然后填入**同一个**足够长的随机串，两个变量取值必须一致：
 
 ```bash
-cp .env.example .env          # 已实测
+cp .env.example .env
 vim .env
 ```
 
-`.env` 里只有两个变量，它们的含义与关系：
-
-| 变量             | 阶段                          | 作用                                                                                          | 轮换                                                                 |
-| ---------------- | ----------------------------- | --------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
-| `VITE_API_TOKEN` | 构建期（宿主机 `pnpm build`） | Vite 读取并烘焙进前端 JS bundle，浏览器随每个 `/api` 请求以 `Authorization: Bearer ...` 发送  | 该值对用户可见，改后必须重新 `pnpm build`                            |
-| `TOKEN`          | 运行时                        | server 对所有 `/api` 请求做鉴权，不匹配返回 401；缺失则 compose 直接报错、进程 fail-fast 退出 | 改后需 `docker compose up -d` 重建容器（`restart` 不会更新环境变量） |
+| 变量             | 阶段                          | 作用                                                                       | 轮换                                                                     |
+| ---------------- | ----------------------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| `VITE_API_TOKEN` | 构建期（`pnpm build`）        | Vite 读取并烘焙进前端 JS bundle，浏览器随每个 `/api` 请求以 Bearer 方式发送 | 该值对用户可见，改后必须重新 `pnpm build`                                |
+| `TOKEN`          | 运行时（`/etc/project-tracker.env`） | server 对所有 `/api` 请求做鉴权，不匹配返回 401；缺失则进程 fail-fast 退出 | 改 `/etc/project-tracker.env` 后 `sudo systemctl restart project-tracker` |
 
 > **两者的关系**：是同一个共享口令的「前端侧」与「服务端侧」副本，必须相同，否则前端请求全部 401。
-> `.env` 同时被 Vite（宿主机构建）与 docker compose（运行时变量替换）读取。
+> `.env` 供 Vite 构建与 `install.sh` 读取；服务运行时读的是 `/etc/project-tracker.env`。
 >
-> 随机串示例：`openssl rand -hex 32`（已实测；演练即用该命令生成 64 位共享口令）。
+> 随机串示例：`openssl rand -hex 32`。
 
-## 4. 构建并启动（挂载模式，不再重建镜像）
-
-前端为**宿主机构建 + 目录挂载**：`Dockerfile` 只保留后端运行时（仅装 express），
-`dist/` 与 `server/server.js` 通过 `docker-compose.yml` 的 volumes 挂载进容器。
-日常改动**不需要重新构建镜像**。
-
-宿主机依赖：Node ≥ 24、pnpm 11（`pnpm build` 在宿主机执行；`.env` 需已按 §3 写好）。
+## 4. 构建并安装
 
 ```bash
-# 0. 首次：安装前端依赖并构建静态产物（构建期读取 .env 的 VITE_API_TOKEN）
-pnpm install
-pnpm build
-
-# 1. 构建一次运行时镜像并启动（之后都不需要 --build）
-docker compose up -d --build
-
-# 2. 日常改前端：宿主机构建静态产物即可，挂载实时生效，无需任何 docker 操作
-pnpm build
-
-# 3. 日常改后端 server.js：挂载文件直接生效，重启即加载
-docker compose restart
+pnpm build            # 产出 dist/（构建期读取 .env 的 VITE_API_TOKEN）
+./deploy/install.sh   # 加 --build 会先重新构建前端
 ```
 
-常用运维命令（均已在演练中使用）：
+脚本做的事：
+
+1. 校验：非 root、systemd 已启用、node 支持 `node:sqlite`、`.env` 两个变量一致、`dist/index.html` 存在
+2. 写运行时配置 `/etc/project-tracker.env`（权限 600）：`TOKEN` / `DB_PATH` / `PORT`
+3. 生成三个 systemd 单元到 `/etc/systemd/system/`：`project-tracker.service`、`project-tracker-backup.service`、`project-tracker-backup.timer`
+4. `enable` + `restart` 服务，并启用备份定时器
+5. 轮询 `/api/state` 做健康检查，失败时打印最近 30 行日志并以非零码退出
+
+可选环境变量：`PORT`（默认 8080）、`BACKUP_DIR`（默认 `<仓库>/server/data/backups`）、`BACKUP_KEEP`（默认 14）、`NODE_BIN`（指定 node 路径；默认自动探测，优先用 fnm 的 default 别名路径）。
+
+常用命令：
 
 ```bash
-docker compose ps             # 查看运行状态
-docker compose logs -f        # 跟踪日志（含每次 /api 请求）
-docker compose restart        # 重启；已验证数据随卷保留
-docker compose down           # 停止；数据在 ./server/data 不受影响
-docker compose down -v        # 慎用：会删除匿名卷；本项目数据在挂载卷，仍保留
+systemctl status project-tracker
+journalctl -u project-tracker -f        # 含每次 /api 请求
+sudo systemctl restart project-tracker  # 改 server.ts 后
+systemctl list-timers project-tracker-backup.timer
 ```
 
-启动后浏览器访问 `http://<服务器公网IP>:8080`。本地演练冒烟（单命令直呼）：
+冒烟：
 
 ```bash
 curl -s http://localhost:8080/                                          # 静态托管：返回 <!doctype html>
 curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/api/state  # 无 token：401
-curl -s -H "Authorization: Bearer <你的TOKEN>" http://localhost:8080/api/state  # 登录态：{"projects":[],"logs":[]}
+curl -s -H "Authorization: Bearer <你的TOKEN>" http://localhost:8080/api/state
 ```
 
-> `docker compose up` 时若忘记建 `.env`，compose 会因 `${TOKEN:?}` 占位强校验直接报错——这是预期行为，按 §3 建好 `.env` 即可。
+## 5. 多机访问（局域网 / WireGuard）
 
-## 5. HTTPS（两个选项，二选一）
+服务监听所有接口，多设备访问同一个地址即共享同一份数据。
 
-令牌会随请求头明文传输，**公网部署必须启用 HTTPS**（本节命令为通用示例，本地演练未涉及公网域名/证书，未在公网实测）。
+- **固定地址**：给主机配静态 IP（路由器 DHCP 绑定最省事），各设备访问 `http://<主机IP>:8080`
+- **防火墙**：放行 TCP 8080。Windows（管理员 PowerShell）：
+  ```powershell
+  New-NetFirewallRule -DisplayName "project-tracker" -Direction Inbound -Protocol TCP -LocalPort 8080 -Action Allow
+  ```
+- **WSL2**：mirrored 网络模式下 WSL 与主机共享网卡，局域网可直接访问 WSL 内监听的服务，无需端口转发；NAT 模式则需要 `netsh portproxy`，或改在 Windows 原生运行
+- **外网**：WireGuard 拨入后访问同一个内网地址，不暴露公网端口
+- **HTTPS**：内网 IP 属于非安全上下文，Service Worker / PWA「安装到桌面」不可用（`localStorage` 正常）。需要 HTTPS 时可用 mkcert 自签本地 CA 并在各设备安装根证书；本项目默认按纯内网使用
 
-### 选项 A：compose 前置反向代理，自动申请证书
+## 6. 令牌轮换
 
-在同一个 `docker-compose.yml` 增加一个 Caddy（或 Traefik）服务做反代与自动证书（Let's Encrypt）。Caddy 示例：
-
-```yaml
-  caddy:
-    image: caddy:2-alpine
-    ports:
-      - "80:80"
-      - "443:443"
-    volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy_data:/data
-volumes:
-  caddy_data:
-```
-
-```text
-# Caddyfile
-example.com {
-    reverse_proxy app:3000
-}
-```
-
-其中 `app:3000` 是 compose 内置 DNS，指向本项目服务容器；`example.com` 换成你的域名并做好 A 记录指向服务器。启动后 `docker compose up -d` 即可自动签发/续期证书（443 端口需对公网开放）。
-
-Traefik 思路相同（`traefik.http.routers.app.tls.certresolver=letsencrypt` 标签），不再展开。
-
-### 选项 B：云服务商负载均衡 / 证书
-
-以常见云厂商为例（具体以厂商控制台为准）：
-
-1. 在防火墙/安全组放行 `8080` 端口（或仅对 LB 开放）。
-2. 创建应用型负载均衡（SLB/ELB 等），后端指向服务器 `8080` 端口；健康检查路径 `/`。
-3. 在 LB 上挂证书（云厂商免费证书或自购），443 入口终结 TLS 后转发到后端 8080。
-4. 用户访问 `https://<你的域名>`，全程加密，`8080` 不直接对公网开放更佳。
-
-## 6. 令牌轮换流程
-
-> 轮换实测不在本地演练范围（演练仅覆盖部署与常规冒烟），下列步骤为按 §3/§4 推断的标准操作，执行前请自行核对。
-
-轮换 = 修改共享口令，前端侧与后端侧必须同步：
-
-1. 编辑 `.env`，把 `VITE_API_TOKEN` 与 `TOKEN` **同时**改为新的同一个随机串。
-2. 重新构建前端，把新 `VITE_API_TOKEN` 写进 bundle：
-
-```bash
-pnpm build
-```
-
-3. 重建容器，让服务端读到新 `TOKEN`（`restart` 不会更新环境变量）：
-
-```bash
-docker compose up -d
-```
-
-4. 验证：浏览器刷新后能正常看到数据；用旧令牌 curl 应返回 401：
+1. 编辑 `.env`，把 `VITE_API_TOKEN` 与 `TOKEN` **同时**改为新的同一个随机串
+2. `pnpm build`，把新 `VITE_API_TOKEN` 写进 bundle
+3. 编辑 `/etc/project-tracker.env` 的 `TOKEN`，然后 `sudo systemctl restart project-tracker`
+4. 验证：浏览器刷新后能正常看到数据；旧令牌应返回 401
 
 ```bash
 curl -i http://localhost:8080/api/state -H "Authorization: Bearer <旧令牌>"
 ```
 
-## 7. 数据备份
+## 7. 数据备份与恢复
 
-数据库是单文件 `./server/data/tracker.db`（挂载卷）。备份即复制该文件：
+备份由 `deploy/backup.mjs` 完成：用 `node:sqlite` 的 `backup()` 做一致性快照（不依赖 sqlite3 CLI；也不要直接 `cp` 数据库文件，写入瞬间可能拿到不一致快照），文件名带时间戳，按 `BACKUP_KEEP` 轮转。
+
+- 定时：每天 03:30（`project-tracker-backup.timer`，`Persistent=true`，错过会在下次启动补跑）
+- 手动触发：
 
 ```bash
-cp ./server/data/tracker.db ./backup-$(date +%F).db   # 建议先 docker compose down 保证一致
+sudo systemctl start project-tracker-backup.service
 ```
 
-恢复：停服务后用备份文件覆盖 `./server/data/tracker.db` 再 `docker compose up -d`。
+- 恢复：停服务 → 用备份文件覆盖数据库 → 启动服务
+
+```bash
+sudo systemctl stop project-tracker
+cp <备份文件> server/data/tracker.db
+sudo systemctl start project-tracker
+```
+
+> 默认备份目录与数据库同盘（`server/data/backups`）。要防单机故障，把 `BACKUP_DIR` 指到另一块盘或 NAS 共享目录后重新执行 `./deploy/install.sh`。
 
 ## 8. 常见故障
 
-| 现象                                               | 原因/处理                                                                     |
-| -------------------------------------------------- | ----------------------------------------------------------------------------- |
-| 页面数据全空且控制台 401                           | `.env` 中两个值为空/不一致，或改了 token 未重新 `pnpm build` —— 按 §6 处理    |
-| 改了 `.env` 的 `TOKEN` 但接口仍认旧令牌            | `docker compose restart` 不更新环境变量 —— 用 `docker compose up -d` 重建容器 |
-| `docker compose up` 报 `TOKEN must be set`         | 未建 `.env` 或未填 `TOKEN` —— 按 §3                                           |
-| 容器反复重启 / 日志 `Cannot find module 'express'` | 镜像不是最新（Dockerfile 已含运行时依赖安装）—— 重建镜像                      |
-| 刷新后数据不在                                     | 挂载卷未生效 / 用了 `dist` 内置旧 DB —— 确认 `./server/data` 存在且被挂载     |
-| 宿主机 8080 端口被占用                             | 改用其他宿主机端口（`ports: "8081:3000"`）后重建                              |
+| 现象                                            | 原因/处理                                                                     |
+| ----------------------------------------------- | ----------------------------------------------------------------------------- |
+| 页面数据全空且控制台 401                        | `.env` 两个变量不一致，或改了口令未重新 `pnpm build` / 未重启服务 —— 按 §6     |
+| 改了 `.env` 的 `TOKEN` 但接口仍认旧令牌         | 运行时口令来自 `/etc/project-tracker.env` —— 改该文件并重启服务                |
+| 服务反复重启，日志 `Cannot find module 'express'` | 后端依赖未安装 —— `npm install --prefix server`                              |
+| 启动日志 `dist 不存在 …，仅 API 可用`           | 未构建前端 —— `pnpm build`                                                     |
+| `install.sh` 报「未启用 systemd」               | WSL 未开启 systemd —— `/etc/wsl.conf` 加 `[boot]` + `systemd=true` 后 `wsl --shutdown` |
+| 服务起不来，日志 `TOKEN required`               | `/etc/project-tracker.env` 缺 `TOKEN`                                          |
+| 换 Node 版本后服务启动失败                      | 安装时解析到的是带版本号的路径（如 nvm）—— 用 `NODE_BIN=<新路径> ./deploy/install.sh` 重装 |
+| 端口被占用                                      | `PORT=8081 ./deploy/install.sh` 重新安装                                       |
 
 ---
 
-> 历史：2026-09-16 在 Windows Docker Desktop（WSL2）完成首次部署演练（多阶段镜像方案，见实现计划 §7 Gate 4）；之后切换为宿主机挂载模式（2026-09-17）。
+> 历史：2026-09-16 在 Windows Docker Desktop（WSL2）完成首次容器部署演练，2026-09-17 改为宿主机挂载模式；2026-12-17 移除容器，改为裸机 Node 进程 + systemd。
