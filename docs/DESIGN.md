@@ -102,12 +102,15 @@ SQLite 两张表，ID 全部由服务端 `crypto.randomUUID()` 生成。
 
 ## 6. 前端
 
-- `src/App.vue` 承载界面与派生状态；纯逻辑抽到 `src/lib/`（`datetime` 日期窗、`logIndex` 日志索引、`timeline` 时间轴几何、`palette` 配色、`sampleData` 示例数据池），各自带 Vitest 单测。`src/api.ts` 是唯一网络出口（自动带 Bearer）；`src/types/main.ts` 定义 `TaskStatus`、`ApiProject`、`ApiLog`，后端 `server/server.ts` 以 `import type` 复用同一份类型，接口契约只有一处定义。
+- `src/App.vue` 承载界面与派生状态；纯逻辑抽到 `src/lib/`（`datetime` 日期范围、`logIndex` 日志索引、`timeline` 时间轴几何、`palette` 配色、`sampleData` 示例数据池），各自带 Vitest 单测。`src/api.ts` 是唯一网络出口（自动带 Bearer）；`src/types/main.ts` 定义 `TaskStatus`、`ApiProject`、`ApiLog`，后端 `server/server.ts` 以 `import type` 复用同一份类型，接口契约只有一处定义。
 - 启动：`onMounted` 调 `getState()`；每次增删改后重新 `load()`，以服务端数据为准；失败在页面顶部 `v-alert` 提示。
 - 日志按 `(projectID, date)` 与按 `date` 建索引（`computed`），单元格查询是 O(1) 查表，不再每格全量 `filter`；项目树同样用 `projectById` / `childrenByParent` 索引。
-- 表格：行 = 勾选的根项目及其展开的一级子项目，列 = 日期；`MAX_DEPTH = 1`，新建项目时父级候选也只列 `level < MAX_DEPTH` 的项目，避免建出看不见的层级。项目列冻结在左侧，日期列宽 96px（窄屏降到 76 / 64px），超出横向滚动。
+- 表格：行 = 勾选的根项目及其展开的一级子项目，列 = 日期；`MAX_DEPTH = 1`，新建项目时父级候选也只列 `level < MAX_DEPTH` 的项目，避免建出看不见的层级。项目列冻结在左侧（190px，窄屏 132 / 104px）；表格 `table-layout: fixed` + `width: 100%`，日期列均分剩余宽度，容器 `overflow-x: hidden`，**没有横向滚动条**。
 - 项目行：点项目名或左侧箭头折叠/展开子级；只有「有子级且 `level < MAX_DEPTH`」的行可点（其余行的名称是纯文本）。编辑 / 新建子项目 / 删除在行尾「⋯」菜单里，编辑弹窗改名称与状态。
-- 日期窗（横轴，自左向右递增）：过去 13 天（远→近）+ 今天 + 未来 `futureDays`（0 / 3 / 5 / 7 / 10 / 14，默认 7）。
+- 显示范围（横轴，自左向右递增）：由两个参数决定——`rangeStart`（起始日相对今天的天数偏移）与 `colsVisible`（可见列数）。`dates = buildDateRange(rangeStart, rangeStart + colsVisible - 1)`，不预设过去/未来上限。
+- `colsVisible` 由窗格宽度实算：`floor((容器宽 − 项目列宽) / --col-min)`，`--col-min` 为 96px（窄屏 76 / 64px），下限 3 列；`ResizeObserver` 监听窗格尺寸变化重算。列宽随即可见列数均分，恰好填满，不留空隙也不溢出。
+- 日期导航：表格下方一条导航栏，左右两角各两个按钮——外侧 `«` `»` 翻页（平移 `colsVisible`，整屏不重叠），内侧 `‹` `›` 平移 `STEP = 7` 天；都只改 `rangeStart`，可无限往过去或未来翻。「跳转」下拉（今天 / +3 / +5 / +7 / +10 / +14 天）把 `rangeStart` 设为 `n - 1`，使目标日落在可见第 2 列。初始 `rangeStart = -1`，即「昨天打头、今天第 2 列」。范围不跨会话记忆，每次打开都回到今天。
+- 当前范围以 `12-16 → 12-26` 形式居中显示在导航栏两角之间，随平移与窗口尺寸实时更新；展开当日时间轴时，导航栏仍夹在表格网格与时间轴之间。
 - 单元格：显示该日该项目的最后一条日志，多条时显示 `+N`；空单元格点击新增，单条点击编辑，多条打开当日列表。
 - 单日时间轴：点击日期列头，在表格下方展开整宽面板；横轴 08:00–18:00，按可见项目分行，有起止时间的日志按位置画横条，重叠时纵向错开；窗口外或无起止时间的归入「其他」；点轨道空白按 `precision`（10 / 15 / 30 分钟，默认 30）吸附新增。
 - 视觉：色值集中在 `src/styles/palette.css` 的设计令牌（`--pt-*`），组件内不写字面色值；每个根项目分配一个色相，子级更浅；卡片左侧色条按四象限（紧急+重要红、重要蓝、紧急黄、其余绿，取自 `src/lib/palette.ts`）；深色模式存 localStorage，并在 `index.html` 首屏前定主题避免闪烁。

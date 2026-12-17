@@ -1,5 +1,12 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from "vue";
+import {
+  ref,
+  computed,
+  onMounted,
+  onBeforeUnmount,
+  watch,
+  nextTick,
+} from "vue";
 import { useTheme } from "vuetify";
 import type { TaskStatus } from "@/types/main";
 import type { ApiProject, ApiLog } from "@/types/main";
@@ -13,7 +20,7 @@ import {
   deleteLog,
 } from "@/api";
 import {
-  buildDateWindow,
+  buildDateRange,
   isToday,
   isWeekend,
   shortDate,
@@ -65,12 +72,37 @@ const error = ref("");
 /** 已展开（显示其子级列）的项目 id 集合 */
 const expanded = ref<Set<string>>(new Set());
 
-/** 未来计划天数（可在标题栏调整） */
-const futureDays = ref(7);
-
-/** 日期序列（横轴，自左向右）：过去 13 天（远→近）→ 今天 → 未来（+1..+F）
- *  过去部分用于回看，未来部分用于添加计划；今天列以「今天」标签与底色标识 */
-const dates = computed((): string[] => buildDateWindow(futureDays.value));
+/* ---------- 显示范围：起始偏移 + 可见列数，点击平移，不横向滚动 ---------- */
+/** 范围起始日相对今天的偏移；-1 表示昨天打头，今天落在可见第 2 列 */
+const rangeStart = ref(-1);
+/** 每次点击平移的列数 */
+const STEP = 7;
+/** 可见列数：按窗格宽度与 --col-min 实算，列宽拉伸填满 */
+const colsVisible = ref(14);
+const dates = computed((): string[] =>
+  buildDateRange(rangeStart.value, rangeStart.value + colsVisible.value - 1),
+);
+const rangeLabel = computed(
+  () =>
+    `${shortDate(dates.value[0])} → ${shortDate(dates.value[dates.value.length - 1])}`,
+);
+const JUMP_ITEMS = [
+  { title: "今天", value: 0 },
+  { title: "+3 天", value: 3 },
+  { title: "+5 天", value: 5 },
+  { title: "+7 天", value: 7 },
+  { title: "+10 天", value: 10 },
+  { title: "+14 天", value: 14 },
+];
+const jumpDays = ref<number | null>(0);
+function shift(days: number): void {
+  rangeStart.value += days;
+  jumpDays.value = null;
+}
+function onJump(n: number): void {
+  jumpDays.value = n;
+  rangeStart.value = n - 1;
+}
 
 /* ---------- 子树 ---------- */
 const projectById = computed(
@@ -116,6 +148,33 @@ const visibleProjects = computed<ApiProject[]>(() => {
   walk(selectedRootsList.value);
   return acc;
 });
+
+/* ---------- 可见列数：窗格宽度 ÷ 最小列宽，列宽再拉伸填满 ---------- */
+const tableScroll = ref<HTMLElement | null>(null);
+let colObserver: ResizeObserver | null = null;
+function measureCols(): void {
+  const el = tableScroll.value;
+  if (!el) return;
+  const proj = el.querySelector<HTMLElement>("th.proj-col");
+  const min =
+    parseFloat(getComputedStyle(el).getPropertyValue("--col-min")) || 96;
+  const avail = el.clientWidth - (proj?.offsetWidth ?? 0);
+  colsVisible.value = Math.max(3, Math.floor(avail / min));
+}
+watch(
+  () => visibleProjects.value.length > 0,
+  async (shown) => {
+    if (!shown) return;
+    await nextTick();
+    measureCols();
+    if (!colObserver && tableScroll.value) {
+      colObserver = new ResizeObserver(measureCols);
+      colObserver.observe(tableScroll.value);
+    }
+  },
+  { immediate: true, flush: "post" },
+);
+onBeforeUnmount(() => colObserver?.disconnect());
 
 /* ---------- 项目列配色：同族同色系，层级递浅 ---------- */
 /** 找到项目所属根（沿 parentID 上溯） */
@@ -181,7 +240,6 @@ const cellLogs = (pid: string, d: string): ApiLog[] =>
 const primaryLog = (pid: string, d: string): ApiLog | undefined =>
   primaryOf(logIndex.value, pid, d);
 const logCount = computed(() => logs.value.length);
-const totalDays = computed(() => dates.value.length);
 const hasData = computed(() => projects.value.length > 0);
 
 /* ---------- 分类 / 标签 ---------- */
@@ -256,7 +314,7 @@ async function randomize(): Promise<void> {
       }
     }
     for (const p of created) {
-      for (const d of dates.value) {
+      for (const d of buildDateRange(-13, 14)) {
         if (Math.random() < 0.32) {
           // 一部分条目随机加起止时间（落在 08:00–18:00，按精度整点对齐）
           let tStart: string | null = null;
@@ -677,16 +735,16 @@ onMounted(() => {
             color="secondary"
             class="stat-chip"
           >
-            {{ projects.length }} 个项目 · {{ logCount }} 条记录 ·
-            {{ totalDays }} 天
+            {{ projects.length }} 个项目 · {{ logCount }} 条记录
           </v-chip>
           <v-select
-            v-model="futureDays"
-            :items="[0, 3, 5, 7, 10, 14]"
-            label="未来计划"
+            :model-value="jumpDays"
+            :items="JUMP_ITEMS"
+            label="跳转"
             density="compact"
             hide-details
             class="future-select"
+            @update:model-value="onJump"
           />
           <v-select
             v-model="precision"
@@ -826,7 +884,7 @@ onMounted(() => {
             <div class="empty-sub">在上方勾选要显示的项目</div>
           </v-card>
           <v-card v-else class="table-card">
-            <div class="table-scroll">
+            <div ref="tableScroll" class="table-scroll">
               <table class="gantt">
                 <thead>
                   <tr>
@@ -1056,6 +1114,55 @@ onMounted(() => {
                   </tr>
                 </tbody>
               </table>
+            </div>
+
+            <!-- 日期导航：外侧翻页（整屏），内侧平移 STEP 天 -->
+            <div class="table-nav">
+              <div class="nav-side">
+                <v-btn
+                  icon
+                  size="small"
+                  variant="text"
+                  :aria-label="`上一页（${colsVisible} 天）`"
+                  :title="`上一页（${colsVisible} 天）`"
+                  @click="shift(-colsVisible)"
+                >
+                  <v-icon>mdi-chevron-double-left</v-icon>
+                </v-btn>
+                <v-btn
+                  icon
+                  size="small"
+                  variant="text"
+                  :aria-label="`向前 ${STEP} 天`"
+                  :title="`向前 ${STEP} 天`"
+                  @click="shift(-STEP)"
+                >
+                  <v-icon>mdi-chevron-left</v-icon>
+                </v-btn>
+              </div>
+              <span class="range-label">{{ rangeLabel }}</span>
+              <div class="nav-side">
+                <v-btn
+                  icon
+                  size="small"
+                  variant="text"
+                  :aria-label="`向后 ${STEP} 天`"
+                  :title="`向后 ${STEP} 天`"
+                  @click="shift(STEP)"
+                >
+                  <v-icon>mdi-chevron-right</v-icon>
+                </v-btn>
+                <v-btn
+                  icon
+                  size="small"
+                  variant="text"
+                  :aria-label="`下一页（${colsVisible} 天）`"
+                  :title="`下一页（${colsVisible} 天）`"
+                  @click="shift(colsVisible)"
+                >
+                  <v-icon>mdi-chevron-double-right</v-icon>
+                </v-btn>
+              </div>
             </div>
 
             <!-- 当日时间轴（点日期列头展开） -->
@@ -1523,6 +1630,30 @@ onMounted(() => {
 .filter-check {
   margin: 0;
 }
+.table-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 6px;
+  border-top: 1px solid var(--pt-slate-200);
+  background: var(--pt-slate-50);
+}
+.nav-side {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.future-select {
+  flex: 0 0 auto;
+  width: 112px;
+}
+.range-label {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--pt-slate-600);
+  white-space: nowrap;
+}
 .filter-label {
   font-size: 14px;
 }
@@ -1549,14 +1680,17 @@ onMounted(() => {
   overflow: hidden;
 }
 .table-scroll {
-  overflow: auto;
-  max-height: calc(100vh - 240px);
+  /* 最小列宽：JS 按它算可见列数，列宽再拉伸填满窗格 */
+  --col-min: 96px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  max-height: calc(100vh - 280px);
 }
 table.gantt {
   border-collapse: separate;
   border-spacing: 0;
-  width: max-content;
-  min-width: 100%;
+  width: 100%;
+  table-layout: fixed;
   font-size: 13px;
 }
 thead th {
@@ -1603,13 +1737,7 @@ tbody tr:hover td {
 tr.row-child .proj-col {
   background: var(--pt-slate-100);
 }
-/* 日期列：固定窄宽，横向滚动 */
-.date-th,
-td.cell {
-  width: 96px;
-  min-width: 96px;
-  max-width: 96px;
-}
+/* 日期列：宽度由 table-layout: fixed 均分剩余空间 */
 .date-th {
   padding: 0;
 }
@@ -2087,6 +2215,9 @@ html.dark .day-summary {
 html.dark .proj-name-toggle:hover {
   color: var(--pt-blue-300);
 }
+html.dark .range-label {
+  color: var(--pt-slate-300);
+}
 html.dark .danger-item {
   color: var(--pt-red-400);
 }
@@ -2187,6 +2318,10 @@ html.dark .timeline {
   background: var(--pt-dark-surface);
   border-top-color: var(--pt-slate-700);
 }
+html.dark .table-nav {
+  background: var(--pt-dark-chrome);
+  border-top-color: var(--pt-slate-700);
+}
 html.dark .tl-title {
   color: var(--pt-slate-200);
 }
@@ -2250,7 +2385,7 @@ html.dark .tl-other-item:focus-visible {
   outline-color: var(--pt-blue-400);
 }
 
-/* ---------- 窄屏：压缩列宽与 chrome，表格仍横向滚动 ---------- */
+/* ---------- 窄屏：压缩列宽与 chrome，日期靠点击平移 ---------- */
 @media (max-width: 900px) {
   .content {
     padding: 12px;
@@ -2260,18 +2395,13 @@ html.dark .tl-other-item:focus-visible {
     gap: 6px;
   }
   .table-scroll {
-    max-height: calc(100vh - 300px);
+    --col-min: 76px;
+    max-height: calc(100vh - 340px);
   }
   .proj-col {
     width: 132px;
     min-width: 132px;
     max-width: 132px;
-  }
-  .date-th,
-  td.cell {
-    width: 76px;
-    min-width: 76px;
-    max-width: 76px;
   }
   .tl-proj {
     width: 110px;
@@ -2285,16 +2415,13 @@ html.dark .tl-other-item:focus-visible {
   .tl-hint {
     display: none;
   }
+  .table-scroll {
+    --col-min: 64px;
+  }
   .proj-col {
     width: 104px;
     min-width: 104px;
     max-width: 104px;
-  }
-  .date-th,
-  td.cell {
-    width: 64px;
-    min-width: 64px;
-    max-width: 64px;
   }
   .tl-proj {
     width: 84px;

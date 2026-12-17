@@ -1,6 +1,3 @@
-/** 日期窗口包含今天在内的过去天数 */
-export const PAST_DAYS = 14;
-
 const WEEKDAY_NAMES = ["日", "一", "二", "三", "四", "五", "六"];
 
 /** 本地时区日期（toISOString 为 UTC，东八区会显示成前一天） */
@@ -11,25 +8,22 @@ export function dateStr(d: Date): string {
   return `${y}-${m}-${day}`;
 }
 
-/** 横轴自左向右递增：过去 13 天（远→近）→ 今天 → 未来 1..futureDays */
-export function buildDateWindow(
-  futureDays: number,
+/** 相对今天偏移 n 天的日期（负=过去，0=今天，正=未来） */
+export function offsetDate(n: number, today: Date = new Date()): string {
+  const d = new Date(today);
+  d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() + n);
+  return dateStr(d);
+}
+
+/** 显示范围 [start, end]（相对今天的天数偏移，含两端），自左向右递增 */
+export function buildDateRange(
+  start: number,
+  end: number,
   today: Date = new Date(),
 ): string[] {
-  const base = new Date(today);
-  base.setHours(0, 0, 0, 0);
   const out: string[] = [];
-  for (let i = PAST_DAYS - 1; i >= 1; i--) {
-    const d = new Date(base);
-    d.setDate(base.getDate() - i);
-    out.push(dateStr(d));
-  }
-  out.push(dateStr(base));
-  for (let i = 1; i <= futureDays; i++) {
-    const d = new Date(base);
-    d.setDate(base.getDate() + i);
-    out.push(dateStr(d));
-  }
+  for (let i = start; i <= end; i++) out.push(offsetDate(i, today));
   return out;
 }
 

@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
-  PAST_DAYS,
-  buildDateWindow,
+  buildDateRange,
   dateStr,
   isToday,
   isWeekend,
+  offsetDate,
   shortDate,
   weekdayOf,
 } from "@/lib/datetime";
@@ -21,26 +21,46 @@ describe("dateStr", () => {
   });
 });
 
-describe("buildDateWindow", () => {
+describe("offsetDate", () => {
   const today = new Date(2026, 11, 17);
 
-  it("长度 = 过去 13 天 + 今天 + 未来 N 天", () => {
-    expect(buildDateWindow(7, today)).toHaveLength(PAST_DAYS + 7);
-    expect(buildDateWindow(0, today)).toHaveLength(PAST_DAYS);
+  it("0 是今天，正负分别向未来/过去", () => {
+    expect(offsetDate(0, today)).toBe("2026-12-17");
+    expect(offsetDate(3, today)).toBe("2026-12-20");
+    expect(offsetDate(-13, today)).toBe("2026-12-04");
   });
 
-  it("自左向右严格递增，今天位于倒数第 N+1 位", () => {
-    const win = buildDateWindow(3, today);
-    const sorted = [...win].sort();
-    expect(win).toEqual(sorted);
-    expect(win[win.length - 4]).toBe("2026-12-17");
+  it("跨月跨年", () => {
+    expect(offsetDate(15, today)).toBe("2027-01-01");
+    expect(offsetDate(-17, today)).toBe("2026-11-30");
+  });
+});
+
+describe("buildDateRange", () => {
+  const today = new Date(2026, 11, 17);
+
+  it("含两端，长度 = end - start + 1", () => {
+    expect(buildDateRange(-1, 12, today)).toHaveLength(14);
+    expect(buildDateRange(0, 0, today)).toEqual(["2026-12-17"]);
+  });
+
+  it("自左向右严格递增", () => {
+    const win = buildDateRange(-13, 14, today);
+    expect(win).toEqual([...win].sort());
     expect(win[0]).toBe("2026-12-04");
-    expect(win[win.length - 1]).toBe("2026-12-20");
+    expect(win[13]).toBe("2026-12-17");
+    expect(win[win.length - 1]).toBe("2026-12-31");
   });
 
-  it("futureDays=0 时以今天结尾", () => {
-    const win = buildDateWindow(0, today);
-    expect(win[win.length - 1]).toBe("2026-12-17");
+  it("start=-1 时今天在第 2 列", () => {
+    const win = buildDateRange(-1, 10, today);
+    expect(win[0]).toBe("2026-12-16");
+    expect(win[1]).toBe("2026-12-17");
+  });
+
+  it("可整段平移到过去或未来", () => {
+    expect(buildDateRange(-8, -2, today)[0]).toBe("2026-12-09");
+    expect(buildDateRange(6, 12, today)[6]).toBe("2026-12-29");
   });
 });
 
