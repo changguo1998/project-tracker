@@ -12,57 +12,36 @@ import {
   patchLog,
   deleteLog,
 } from "@/api";
+import {
+  buildDateWindow,
+  isToday,
+  isWeekend,
+  shortDate,
+  weekdayOf,
+} from "@/lib/datetime";
+import { buildLogIndex, dayLogs, logsOf, primaryOf } from "@/lib/logIndex";
+import { FAMILY_HUES, QUADRANT, quadrantColor } from "@/lib/palette";
+import {
+  CATEGORY_POOL,
+  CHILD_POOL,
+  DEFAULT_TAGS,
+  DETAIL_POOL,
+  PROJECT_POOL,
+  SUMMARY_POOL,
+  pick,
+} from "@/lib/sampleData";
+import {
+  HOUR_TICKS,
+  SLOT_END,
+  SLOT_START,
+  barGeometry,
+  fmt,
+  inWindow,
+  snapMinutes,
+  timePct,
+  toMin,
+} from "@/lib/timeline";
 
-/* ---------- 随机数据池（仅用于生成示例内容，写入走后端） ---------- */
-const PROJECT_POOL = [
-  "网站改版",
-  "移动端 App",
-  "数据迁移",
-  "内部工具",
-  "营销活动",
-  "性能优化",
-  "新客户接入",
-  "支付子系统",
-  "消息中心",
-  "基础服务治理",
-];
-const SUMMARY_POOL = [
-  "接口联调",
-  "需求评审",
-  "页面开发",
-  "测试修复",
-  "部署上线",
-  "数据核对",
-  "性能压测",
-  "文档整理",
-  "设计走查",
-  "代码审查",
-  "问题排查",
-  "回归测试",
-];
-const DETAIL_POOL = [
-  "与后端对齐字段与超时策略",
-  "补齐边界用例并复查联调",
-  "修复回归包中的两个缺陷",
-  "补充监控告警与回滚预案",
-  "核对线上数据与报表口径",
-  "压测结果达到 QPS 目标",
-  "整理周会同步材料",
-  "走查并修整交互细节",
-  "梳理历史遗留技术债",
-  "补充多浏览器兼容处理",
-];
-
-const CHILD_POOL = [
-  "需求调研",
-  "方案设计",
-  "UI 实现",
-  "接口开发",
-  "联调测试",
-  "上线部署",
-  "数据核对",
-  "运维监控",
-];
 const STATUS: TaskStatus[] = ["plan", "progress", "failed", "done", "delay"];
 const STATUS_NAME: Record<TaskStatus, string> = {
   plan: "计划",
@@ -73,12 +52,10 @@ const STATUS_NAME: Record<TaskStatus, string> = {
 };
 const STATUS_ITEMS = STATUS.map((s) => ({ title: STATUS_NAME[s], value: s }));
 
-const CATEGORY_POOL = ["开发", "测试", "设计", "会议", "文档", "运维", "其他"];
-const DEFAULT_TAGS = ["阻塞", "本周"];
-/** 日期窗口天数：过去 13 天 + 今天 */
-const DAYS = 14;
 /** 表格只展示到该层级：0=仅根，1=根+直接子级 */
 const MAX_DEPTH = 1;
+/** 测试工具只在开发模式出现，不进生产界面 */
+const isDev = import.meta.env.DEV;
 
 /* ---------- 状态 ---------- */
 const projects = ref<ApiProject[]>([]);
@@ -88,51 +65,29 @@ const error = ref("");
 /** 已展开（显示其子级列）的项目 id 集合 */
 const expanded = ref<Set<string>>(new Set());
 
-const pick = <T,>(arr: T[]): T => arr[Math.floor(Math.random() * arr.length)];
-const dateStr = (d: Date): string => {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${y}-${m}-${day}`; // 本地时区日期（toISOString 为 UTC，东八区会显示成前一天）
-};
-
 /** 未来计划天数（可在标题栏调整） */
 const futureDays = ref(7);
 
 /** 日期序列（横轴，自左向右）：过去 13 天（远→近）→ 今天 → 未来（+1..+F）
  *  过去部分用于回看，未来部分用于添加计划；今天列以「今天」标签与底色标识 */
-const dates = computed((): string[] => {
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const out: string[] = [];
-  for (let i = DAYS - 1; i >= 1; i--) {
-    const d = new Date(today);
-    d.setDate(today.getDate() - i);
-    out.push(dateStr(d));
-  }
-  out.push(dateStr(today));
-  for (let i = 1; i <= futureDays.value; i++) {
-    const d = new Date(today);
-    d.setDate(today.getDate() + i);
-    out.push(dateStr(d));
-  }
-  return out;
-});
-
-const isToday = (d: string): boolean => d === dateStr(new Date());
-const isWeekend = (d: string): boolean => {
-  const day = new Date(`${d}T00:00:00`).getDay();
-  return day === 0 || day === 6;
-};
-const WEEKDAY_NAMES = ["日", "一", "二", "三", "四", "五", "六"];
-/** 日期列头：MM-DD 与星期，节省横向空间 */
-const shortDate = (d: string): string => d.slice(5);
-const weekdayOf = (d: string): string =>
-  `周${WEEKDAY_NAMES[new Date(`${d}T00:00:00`).getDay()]}`;
+const dates = computed((): string[] => buildDateWindow(futureDays.value));
 
 /* ---------- 子树 ---------- */
+const projectById = computed(
+  () => new Map(projects.value.map((p) => [p.id, p])),
+);
+const childrenByParent = computed(() => {
+  const m = new Map<string, ApiProject[]>();
+  for (const p of projects.value) {
+    if (!p.parentID) continue;
+    const arr = m.get(p.parentID);
+    if (arr) arr.push(p);
+    else m.set(p.parentID, [p]);
+  }
+  return m;
+});
 const childrenOf = (id: string): ApiProject[] =>
-  projects.value.filter((p) => p.parentID === id);
+  childrenByParent.value.get(id) ?? [];
 const hasChildren = (id: string): boolean => childrenOf(id).length > 0;
 const roots = computed(() => projects.value.filter((p) => !p.parentID));
 
@@ -163,13 +118,11 @@ const visibleProjects = computed<ApiProject[]>(() => {
 });
 
 /* ---------- 项目列配色：同族同色系，层级递浅 ---------- */
-const FAMILY_HUES = [210, 145, 45, 330, 265, 190];
 /** 找到项目所属根（沿 parentID 上溯） */
 function rootOf(p: ApiProject): ApiProject {
-  const byId = new Map(projects.value.map((x) => [x.id, x]));
   let cur = p;
-  while (cur.parentID && byId.has(cur.parentID)) {
-    cur = byId.get(cur.parentID)!;
+  while (cur.parentID && projectById.value.has(cur.parentID)) {
+    cur = projectById.value.get(cur.parentID)!;
   }
   return cur;
 }
@@ -199,15 +152,6 @@ function columnTextColor(p: ApiProject): string {
   if (darkMode.value) return `hsl(${hue}, 65%, 82%)`;
   return `hsl(${hue}, 55%, 30%)`;
 }
-/** 任务卡片左条按四象限上色：
- *  重要+紧急=红，重要不紧急=蓝，紧急不重要=黄，其余=绿
- *  （重要：标签含 重要/重点/关键/核心；紧急：标签含 紧急/加急/急） */
-function quadrantColor(l: ApiLog): string {
-  if (l.important && l.urgent) return "#ef4444";
-  if (l.important) return "#3b82f6";
-  if (l.urgent) return "#f59e0b";
-  return "#22c55e";
-}
 function toggleExpand(id: string): void {
   const s = new Set(expanded.value);
   if (s.has(id)) s.delete(id);
@@ -228,16 +172,12 @@ function expandAll(): void {
   expanded.value = s;
 }
 
-/* ---------- 日志查询 ---------- */
-/** 该日日志（同日内按入库序，后插在前作为"最新"展示） */
-const logsFor = (pid: string, d: string): ApiLog[] =>
-  logs.value
-    .filter((l) => l.projectID === pid && l.date === d)
-    .slice()
-    .reverse();
-const cellLogs = (pid: string, d: string): ApiLog[] => logsFor(pid, d);
+/* ---------- 日志查询（按 (projectID, date) 建索引，避免每格全量扫描） ---------- */
+const logIndex = computed(() => buildLogIndex(logs.value));
+const cellLogs = (pid: string, d: string): ApiLog[] =>
+  logsOf(logIndex.value, pid, d);
 const primaryLog = (pid: string, d: string): ApiLog | undefined =>
-  cellLogs(pid, d)[0];
+  primaryOf(logIndex.value, pid, d);
 const logCount = computed(() => logs.value.length);
 const totalDays = computed(() => dates.value.length);
 const hasData = computed(() => projects.value.length > 0);
@@ -390,7 +330,9 @@ const projectDlg = ref<ProjectDlg>({
   status: "plan",
 });
 const projectCandidates = computed(() =>
-  projects.value.filter((p) => p.id !== projectDlg.value.id),
+  projects.value.filter(
+    (p) => p.id !== projectDlg.value.id && p.level < MAX_DEPTH,
+  ),
 );
 
 function openNewProject(parentID: string | null = null): void {
@@ -599,8 +541,6 @@ function openMulti(p: ApiProject, d: string): void {
 }
 
 /* ---------- 当日时间轴：点日期列头展开，横向按起止时间定位 ---------- */
-const SLOT_START = "08:00";
-const SLOT_END = "18:00";
 /** 当前展开的日期列；null 表示收起 */
 const expandedDay = ref<string | null>(null);
 /** 时间精度（整点对齐网格，可全局调整） */
@@ -628,95 +568,32 @@ function toggleDark(): void {
   }
   applyDark(darkMode.value);
 }
-const toMin = (t: string): number => {
-  const [h, m] = t.split(":").map(Number);
-  return h * 60 + m;
-};
-const fmt = (min: number): string =>
-  `${String(Math.floor(min / 60)).padStart(2, "0")}:${String(min % 60).padStart(2, "0")}`;
-const inWindow = (l: ApiLog): boolean => {
-  if (!l.timeStart || !l.timeEnd) return false;
-  return (
-    toMin(l.timeStart) >= toMin(SLOT_START) &&
-    toMin(l.timeEnd) <= toMin(SLOT_END)
-  );
-};
-const logRange = (l: ApiLog): [number, number] => {
-  const s = l.timeStart ? toMin(l.timeStart) : toMin(SLOT_START);
-  const e = l.timeEnd ? toMin(l.timeEnd) : s + precision.value;
-  return [s, e];
-};
-/** 分钟 → 轨道百分比（08:00 为 0%，18:00 为 100%） */
-const timePct = (min: number): number => {
-  const span = toMin(SLOT_END) - toMin(SLOT_START);
-  return ((min - toMin(SLOT_START)) / span) * 100;
-};
 /** 该日该项目的窗口内日志（带完整起止时间） */
 const timedEntries = (pid: string, d: string): ApiLog[] =>
-  logs.value.filter((l) => l.projectID === pid && l.date === d && inWindow(l));
+  cellLogs(pid, d).filter(inWindow);
 /** 该日窗口外的日志（无起止时间或超出 08:00–18:00） */
 const dayOther = (d: string): ApiLog[] =>
-  logs.value.filter((l) => l.date === d && !inWindow(l));
-const dayAny = (d: string): boolean => logs.value.some((l) => l.date === d);
+  dayLogs(logIndex.value, d).filter((l) => !inWindow(l));
+const dayAny = (d: string): boolean => dayLogs(logIndex.value, d).length > 0;
 const projectName = (id: string): string =>
-  projects.value.find((p) => p.id === id)?.name ?? "";
-/** 小时刻度：08:00–18:00，每 2 小时带标签 */
-const hourTicks: Array<{ min: number; label: string }> = (() => {
-  const out: Array<{ min: number; label: string }> = [];
-  for (let m = toMin(SLOT_START); m <= toMin(SLOT_END); m += 60) {
-    out.push({ min: m, label: m % 120 === 0 ? fmt(m) : "" });
-  }
-  return out;
-})();
-/** 同项目同日的重叠组（按开始时间排序，用于纵向错位） */
-const overlapGroup = (l: ApiLog, pid: string, d: string): ApiLog[] => {
-  const [s, e] = logRange(l);
-  return timedEntries(pid, d)
-    .filter((x) => {
-      const [xs, xe] = logRange(x);
-      return xs < e && xe > s;
-    })
-    .sort(
-      (a, b) => logRange(a)[0] - logRange(b)[0] || a.id.localeCompare(b.id),
-    );
-};
-/** 时间条几何：横向按起止时间定位，重叠时纵向错开 */
+  projectById.value.get(id)?.name ?? "";
+const hourTicks = HOUR_TICKS;
+/** 时间条几何 + 四象限左条色 */
 const barStyle = (
   l: ApiLog,
   pid: string,
   d: string,
-): Record<string, string> => {
-  const [s, e] = logRange(l);
-  const left = timePct(s);
-  const width = Math.max(timePct(e) - left, 1.5);
-  const grp = overlapGroup(l, pid, d);
-  const rank = Math.max(
-    grp.findIndex((x) => x.id === l.id),
-    0,
-  );
-  const stacked = grp.length > 1;
-  return {
-    left: `${left}%`,
-    width: `${width}%`,
-    top: `${4 + (stacked ? rank * 18 : 0)}px`,
-    height: stacked ? "16px" : "26px",
-    borderLeft: `4px solid ${quadrantColor(l)}`,
-  };
-};
+): Record<string, string> => ({
+  ...barGeometry(l, timedEntries(pid, d), precision.value),
+  borderLeft: `4px solid ${quadrantColor(l)}`,
+});
 /** 点击轨道空白：按 X 换算时刻并吸附到精度网格，弹新增（带起止时间） */
 function onTrackClick(ev: MouseEvent, p: ApiProject, d: string): void {
   const el = ev.currentTarget as HTMLElement;
   const rect = el.getBoundingClientRect();
   if (!rect.width) return;
   const ratio = (ev.clientX - rect.left) / rect.width;
-  const span = toMin(SLOT_END) - toMin(SLOT_START);
-  const minutes =
-    Math.round((toMin(SLOT_START) + ratio * span) / precision.value) *
-    precision.value;
-  const snapped = Math.max(
-    toMin(SLOT_START),
-    Math.min(toMin(SLOT_END) - precision.value, minutes),
-  );
+  const snapped = snapMinutes(ratio, precision.value);
   openLogNew(p, d, fmt(snapped), fmt(snapped + precision.value));
 }
 function toggleDay(d: string): void {
@@ -756,6 +633,14 @@ function askDeleteLog(l: ApiLog): void {
     open: true,
     text: `删除日志「${l.summary}」（${l.date}）？`,
     onYes: () => void deleteLogNow(l),
+  };
+}
+/** 清空是批量销毁，必须先确认 */
+function askClear(): void {
+  confirmDlg.value = {
+    open: true,
+    text: `清空全部 ${projects.value.length} 个项目及其所有日志？此操作不可恢复。`,
+    onYes: () => void clear(),
   };
 }
 function confirmYes(): void {
@@ -851,14 +736,14 @@ onMounted(() => {
 
           <v-divider vertical class="mx-2" />
 
-          <div class="test-group">
+          <div v-if="isDev" class="test-group">
             <span class="test-label">测试</span>
             <v-btn
               color="error"
               variant="tonal"
               :disabled="busy || !hasData"
               prepend-icon="mdi-delete-outline"
-              @click="clear"
+              @click="askClear"
             >
               清空
             </v-btn>
@@ -943,11 +828,12 @@ onMounted(() => {
               <table class="gantt">
                 <thead>
                   <tr>
-                    <th class="proj-col">项目</th>
+                    <th class="proj-col" scope="col">项目</th>
                     <th
                       v-for="d in dates"
                       :key="d"
                       class="date-th"
+                      scope="col"
                       :class="{
                         'col-today': isToday(d),
                         'col-weekend': isWeekend(d),
@@ -956,8 +842,14 @@ onMounted(() => {
                     >
                       <div
                         class="date-head"
+                        role="button"
+                        tabindex="0"
+                        :aria-label="`${d}，展开当日时间轴`"
+                        :aria-pressed="expandedDay === d"
                         title="展开当日时间轴"
                         @click="toggleDay(d)"
+                        @keydown.enter.prevent="toggleDay(d)"
+                        @keydown.space.prevent="toggleDay(d)"
                       >
                         <span class="date-md">
                           {{ shortDate(d) }}
@@ -1007,8 +899,12 @@ onMounted(() => {
                         </v-btn>
                         <span
                           class="proj-name"
+                          role="button"
+                          tabindex="0"
+                          :aria-label="`重命名项目 ${p.name}`"
                           :title="p.name"
                           @click="openRename(p)"
+                          @keydown.enter.prevent="openRename(p)"
                         >
                           {{ p.name }}
                         </span>
@@ -1066,7 +962,12 @@ onMounted(() => {
                       :style="{
                         backgroundColor: columnBgColor(p),
                       }"
+                      role="button"
+                      tabindex="0"
+                      :aria-label="`${p.name} ${d} 的日志`"
                       @click="openCell(p, d)"
+                      @keydown.enter.prevent="openCell(p, d)"
+                      @keydown.space.prevent="openCell(p, d)"
                     >
                       <template v-if="primaryLog(p.id, d)">
                         <div
@@ -1080,7 +981,7 @@ onMounted(() => {
                                 primaryLog(p.id, d)!.important
                               "
                               size="x-small"
-                              color="#ef4444"
+                              :color="QUADRANT.both"
                               title="紧急且重要"
                             >
                               mdi-exclamation-thick
@@ -1088,14 +989,14 @@ onMounted(() => {
                             <v-icon
                               v-else-if="primaryLog(p.id, d)!.urgent"
                               size="x-small"
-                              color="#f59e0b"
+                              :color="QUADRANT.urgent"
                             >
                               mdi-lightning-bolt
                             </v-icon>
                             <v-icon
                               v-else-if="primaryLog(p.id, d)!.important"
                               size="x-small"
-                              color="#3b82f6"
+                              :color="QUADRANT.important"
                             >
                               mdi-star
                             </v-icon>
@@ -1122,8 +1023,12 @@ onMounted(() => {
                           </span>
                           <span
                             class="inline-add"
+                            role="button"
+                            tabindex="0"
+                            aria-label="添加该日条目"
                             title="添加该日条目"
                             @click.stop="openLogNew(p, d)"
+                            @keydown.enter.prevent.stop="openLogNew(p, d)"
                           >
                             ＋
                           </span>
@@ -1184,7 +1089,14 @@ onMounted(() => {
                 >
                   {{ p.name }}
                 </span>
-                <div class="tl-track" @click="onTrackClick($event, p, openDay)">
+                <div
+                  class="tl-track"
+                  role="button"
+                  tabindex="0"
+                  :aria-label="`${p.name} 当日轨道，回车新增条目`"
+                  @click="onTrackClick($event, p, openDay)"
+                  @keydown.enter.prevent="openLogNew(p, openDay)"
+                >
                   <div
                     v-for="t in hourTicks"
                     :key="'g-' + t.min"
@@ -1200,22 +1112,30 @@ onMounted(() => {
                     class="tl-bar"
                     :style="barStyle(l, p.id, openDay)"
                     :title="`${l.timeStart}–${l.timeEnd} ${l.summary}`"
+                    role="button"
+                    tabindex="0"
+                    :aria-label="`${l.timeStart} 至 ${l.timeEnd}，${l.summary}`"
                     @click.stop="openLogEdit(l)"
+                    @keydown.enter.prevent.stop="openLogEdit(l)"
                   >
                     <v-icon
                       v-if="l.urgent && l.important"
                       size="x-small"
-                      color="#ef4444"
+                      :color="QUADRANT.both"
                     >
                       mdi-exclamation-thick
                     </v-icon>
-                    <v-icon v-else-if="l.urgent" size="x-small" color="#f59e0b">
+                    <v-icon
+                      v-else-if="l.urgent"
+                      size="x-small"
+                      :color="QUADRANT.urgent"
+                    >
                       mdi-lightning-bolt
                     </v-icon>
                     <v-icon
                       v-else-if="l.important"
                       size="x-small"
-                      color="#3b82f6"
+                      :color="QUADRANT.important"
                     >
                       mdi-star
                     </v-icon>
@@ -1234,7 +1154,11 @@ onMounted(() => {
                   v-for="l in dayOther(openDay)"
                   :key="l.id"
                   class="tl-other-item"
+                  role="button"
+                  tabindex="0"
+                  :aria-label="`编辑 ${l.summary}`"
                   @click="openLogEdit(l)"
+                  @keydown.enter.prevent="openLogEdit(l)"
                 >
                   <span class="tl-other-proj">
                     {{ projectName(l.projectID) }}
@@ -1339,14 +1263,14 @@ onMounted(() => {
               label="紧急"
               density="compact"
               hide-details
-              color="#f59e0b"
+              :color="QUADRANT.urgent"
             />
             <v-checkbox
               v-model="logDlg.important"
               label="重要"
               density="compact"
               hide-details
-              color="#3b82f6"
+              :color="QUADRANT.important"
             />
           </div>
           <v-combobox
@@ -1411,15 +1335,23 @@ onMounted(() => {
                 <v-icon
                   v-if="l.urgent && l.important"
                   size="x-small"
-                  color="#ef4444"
+                  :color="QUADRANT.both"
                   title="紧急且重要"
                 >
                   mdi-exclamation-thick
                 </v-icon>
-                <v-icon v-else-if="l.urgent" size="x-small" color="#f59e0b">
+                <v-icon
+                  v-else-if="l.urgent"
+                  size="x-small"
+                  :color="QUADRANT.urgent"
+                >
                   mdi-lightning-bolt
                 </v-icon>
-                <v-icon v-else-if="l.important" size="x-small" color="#3b82f6">
+                <v-icon
+                  v-else-if="l.important"
+                  size="x-small"
+                  :color="QUADRANT.important"
+                >
                   mdi-star
                 </v-icon>
                 <template v-if="l.timeStart">
@@ -1508,7 +1440,7 @@ onMounted(() => {
 
 <style scoped>
 .app {
-  background: #f1f5f9;
+  background: var(--pt-slate-100);
 }
 
 /* ---------- 标题栏 ---------- */
@@ -1517,12 +1449,12 @@ onMounted(() => {
   align-items: center;
   gap: 10px;
   padding: 2px 10px;
-  background: #f1f5f9;
+  background: var(--pt-slate-100);
   border-radius: 8px;
 }
 .test-label {
   font-size: 12px;
-  color: #94a3b8;
+  color: var(--pt-slate-400);
   white-space: nowrap;
 }
 .brand {
@@ -1534,12 +1466,12 @@ onMounted(() => {
 .brand-name {
   font-size: 18px;
   font-weight: 700;
-  color: #0f172a;
+  color: var(--pt-slate-900);
   letter-spacing: 0.5px;
 }
 .brand-sub {
   font-size: 13px;
-  color: #94a3b8;
+  color: var(--pt-slate-400);
 }
 .actions {
   display: flex;
@@ -1569,7 +1501,7 @@ onMounted(() => {
 }
 .filter-title {
   font-size: 14px;
-  color: #64748b;
+  color: var(--pt-slate-500);
 }
 .filter-check {
   margin: 0;
@@ -1582,12 +1514,12 @@ onMounted(() => {
   max-width: 440px;
   padding: 48px 24px;
   text-align: center;
-  color: #64748b;
+  color: var(--pt-slate-500);
 }
 .empty-title {
   font-size: 17px;
   font-weight: 600;
-  color: #334155;
+  color: var(--pt-slate-700);
   margin: 12px 0 4px;
 }
 .empty-sub {
@@ -1614,13 +1546,13 @@ thead th {
   position: sticky;
   top: 0;
   z-index: 6;
-  background: #f8fafc;
-  color: #475569;
+  background: var(--pt-slate-50);
+  color: var(--pt-slate-600);
   font-weight: 600;
   text-align: center;
   padding: 4px 2px;
-  border-bottom: 1px solid #cbd5e1;
-  border-right: 1px solid #e2e8f0;
+  border-bottom: 1px solid var(--pt-slate-300);
+  border-right: 1px solid var(--pt-slate-200);
   white-space: nowrap;
 }
 thead th.proj-col {
@@ -1631,8 +1563,8 @@ thead th.proj-col {
 }
 tbody td {
   padding: 4px 6px;
-  border-bottom: 1px solid #e2e8f0;
-  border-right: 1px solid #e2e8f0;
+  border-bottom: 1px solid var(--pt-slate-200);
+  border-right: 1px solid var(--pt-slate-200);
   vertical-align: middle;
 }
 tbody tr:hover td {
@@ -1647,12 +1579,12 @@ tbody tr:hover td {
   min-width: 190px;
   max-width: 190px;
   box-sizing: border-box;
-  background: #f8fafc;
+  background: var(--pt-slate-50);
   border-left: 4px solid transparent;
-  border-right: 1px solid #cbd5e1 !important;
+  border-right: 1px solid var(--pt-slate-300) !important;
 }
 tr.row-child .proj-col {
-  background: #f1f5f9;
+  background: var(--pt-slate-100);
 }
 /* 日期列：固定窄宽，横向滚动 */
 .date-th,
@@ -1679,30 +1611,30 @@ td.cell {
 .date-md {
   font-size: 12px;
   font-weight: 700;
-  color: #334155;
+  color: var(--pt-slate-700);
 }
 .date-wd {
   font-size: 11px;
-  color: #94a3b8;
+  color: var(--pt-slate-400);
 }
 .today-tag {
   margin-top: 1px;
   padding: 0 4px;
   border-radius: 4px;
-  background: #2563eb;
-  color: #fff;
+  background: var(--pt-blue-600);
+  color: var(--pt-white);
   font-size: 10px;
   line-height: 14px;
 }
 /* 今天 / 周末 / 已展开列 */
 th.col-today {
-  background: #eff6ff;
+  background: var(--pt-blue-50);
 }
 th.col-weekend {
-  background: #faf9f7;
+  background: var(--pt-weekend);
 }
 th.date-th.col-open {
-  box-shadow: inset 0 -2px 0 #2563eb;
+  box-shadow: inset 0 -2px 0 var(--pt-blue-600);
 }
 td.col-today {
   box-shadow: inset 0 0 0 999px rgba(37, 99, 235, 0.05);
@@ -1724,7 +1656,7 @@ td.col-weekend {
 }
 .proj-name {
   cursor: pointer;
-  color: #334155;
+  color: var(--pt-slate-700);
   font-weight: 600;
   flex: 1 1 auto;
   min-width: 0;
@@ -1733,7 +1665,7 @@ td.col-weekend {
   white-space: nowrap;
 }
 .proj-name:hover {
-  color: #1d4ed8;
+  color: var(--pt-blue-700);
 }
 .proj-more {
   flex: 0 0 auto;
@@ -1744,7 +1676,7 @@ td.col-weekend {
   opacity: 1;
 }
 .danger-item {
-  color: #dc2626;
+  color: var(--pt-red-600);
 }
 .badge {
   flex: 0 0 auto;
@@ -1760,13 +1692,13 @@ td.cell {
   min-height: 46px;
 }
 td.cell-empty {
-  color: #cbd5e1;
+  color: var(--pt-slate-300);
   text-align: center;
   cursor: pointer;
   transition: background 0.15s;
 }
 td.cell-empty:hover {
-  outline: 1px dashed #94a3b8;
+  outline: 1px dashed var(--pt-slate-400);
   outline-offset: -3px;
 }
 .cell .log {
@@ -1791,7 +1723,7 @@ td.cell-empty:hover {
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
-  color: #334155;
+  color: var(--pt-slate-700);
   font-size: 12px;
   line-height: 1.25;
   word-break: break-all;
@@ -1802,7 +1734,7 @@ td.cell-empty:hover {
   right: 3px;
   bottom: 2px;
   font-size: 10px;
-  color: #64748b;
+  color: var(--pt-slate-500);
   background: rgba(255, 255, 255, 0.8);
   border-radius: 3px;
   padding: 0 3px;
@@ -1811,7 +1743,7 @@ td.cell-empty:hover {
   position: absolute;
   top: 1px;
   right: 3px;
-  color: #2563eb;
+  color: var(--pt-blue-600);
   font-size: 13px;
   line-height: 1;
   opacity: 0;
@@ -1821,7 +1753,7 @@ td.cell-empty:hover {
   opacity: 1;
 }
 .plus {
-  color: #2563eb;
+  color: var(--pt-blue-600);
   font-size: 14px;
   opacity: 0;
   transition: opacity 0.15s;
@@ -1832,24 +1764,24 @@ td.cell-empty:hover .plus {
 
 /* 状态徽章配色（覆盖 v-chip 默认色） */
 .badge.st-plan {
-  background: #f1f5f9;
-  color: #475569;
+  background: var(--pt-slate-100);
+  color: var(--pt-slate-600);
 }
 .badge.st-progress {
-  background: #dbeafe;
-  color: #1d4ed8;
+  background: var(--pt-blue-100);
+  color: var(--pt-blue-700);
 }
 .badge.st-failed {
-  background: #fee2e2;
-  color: #b91c1c;
+  background: var(--pt-red-100);
+  color: var(--pt-red-700);
 }
 .badge.st-done {
-  background: #dcfce7;
-  color: #15803d;
+  background: var(--pt-green-100);
+  color: var(--pt-green-600);
 }
 .badge.st-delay {
-  background: #fef3c7;
-  color: #b45309;
+  background: var(--pt-amber-100);
+  color: var(--pt-amber-700);
 }
 /* ---------- 弹窗 ---------- */
 .multi-title {
@@ -1874,14 +1806,14 @@ td.cell-empty:hover .plus {
 }
 .confirm-text {
   font-size: 15px;
-  color: #334155;
+  color: var(--pt-slate-700);
 }
 
 /* ---------- 当日时间轴（表格下方，横轴 08:00–18:00） ---------- */
 .timeline {
-  border-top: 2px solid #cbd5e1;
+  border-top: 2px solid var(--pt-slate-300);
   padding: 10px 14px 14px;
-  background: #f8fafc;
+  background: var(--pt-slate-50);
 }
 .tl-head {
   display: flex;
@@ -1892,11 +1824,11 @@ td.cell-empty:hover .plus {
 .tl-title {
   font-size: 14px;
   font-weight: 700;
-  color: #334155;
+  color: var(--pt-slate-700);
 }
 .tl-hint {
   font-size: 12px;
-  color: #94a3b8;
+  color: var(--pt-slate-400);
 }
 .tl-axis {
   display: flex;
@@ -1907,20 +1839,20 @@ td.cell-empty:hover .plus {
   width: 160px;
   min-width: 160px;
   font-size: 11px;
-  color: #94a3b8;
+  color: var(--pt-slate-400);
 }
 .tl-axis-track {
   position: relative;
   flex: 1;
   height: 18px;
-  border-bottom: 1px solid #cbd5e1;
+  border-bottom: 1px solid var(--pt-slate-300);
 }
 .tl-tick {
   position: absolute;
   bottom: 1px;
   transform: translateX(-50%);
   font-size: 10px;
-  color: #64748b;
+  color: var(--pt-slate-500);
   white-space: nowrap;
 }
 .tl-axis-track .tl-tick:first-child {
@@ -1933,7 +1865,7 @@ td.cell-empty:hover .plus {
   display: flex;
   align-items: stretch;
   min-height: 34px;
-  border-bottom: 1px solid #e2e8f0;
+  border-bottom: 1px solid var(--pt-slate-200);
 }
 .tl-proj {
   width: 160px;
@@ -1975,7 +1907,7 @@ td.cell-empty:hover .plus {
   background: rgba(255, 255, 255, 0.94);
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.15);
   font-size: 11px;
-  color: #334155;
+  color: var(--pt-slate-700);
   overflow: hidden;
   white-space: nowrap;
   cursor: pointer;
@@ -1991,7 +1923,7 @@ td.cell-empty:hover .plus {
   flex: 0 0 auto;
 }
 .tl-time {
-  color: #64748b;
+  color: var(--pt-slate-500);
   flex: 0 0 auto;
 }
 .tl-summary {
@@ -2001,11 +1933,11 @@ td.cell-empty:hover .plus {
 .tl-other {
   margin-top: 8px;
   padding-top: 6px;
-  border-top: 1px dashed #cbd5e1;
+  border-top: 1px dashed var(--pt-slate-300);
 }
 .tl-other-title {
   font-size: 11px;
-  color: #94a3b8;
+  color: var(--pt-slate-400);
   margin-bottom: 2px;
 }
 .tl-other-item {
@@ -2015,14 +1947,14 @@ td.cell-empty:hover .plus {
   padding: 2px 4px;
   border-radius: 3px;
   font-size: 12px;
-  color: #334155;
+  color: var(--pt-slate-700);
   cursor: pointer;
 }
 .tl-other-item:hover {
   background: rgba(255, 255, 255, 0.9);
 }
 .tl-other-proj {
-  color: #64748b;
+  color: var(--pt-slate-500);
   font-size: 11px;
   flex: 0 0 auto;
   max-width: 120px;
@@ -2038,7 +1970,7 @@ td.cell-empty:hover .plus {
 .tl-none {
   padding: 12px 0;
   text-align: center;
-  color: #94a3b8;
+  color: var(--pt-slate-400);
   font-size: 13px;
 }
 /* 时间输入行 */
@@ -2054,13 +1986,13 @@ td.cell-empty:hover .plus {
 
 /* 单元格时间前缀 / 完成划线 */
 .cell-time {
-  color: #94a3b8;
+  color: var(--pt-slate-400);
   font-size: 12px;
   white-space: nowrap;
 }
 .line-done {
   text-decoration: line-through;
-  color: #94a3b8;
+  color: var(--pt-slate-400);
 }
 
 /* 当日日程弹窗 */
@@ -2070,7 +2002,7 @@ td.cell-empty:hover .plus {
 .day-empty {
   padding: 24px 8px;
   text-align: center;
-  color: #94a3b8;
+  color: var(--pt-slate-400);
   font-size: 13px;
 }
 .day-item {
@@ -2078,7 +2010,7 @@ td.cell-empty:hover .plus {
   align-items: flex-start;
   gap: 8px;
   padding: 8px 4px;
-  border-bottom: 1px solid #f1f5f9;
+  border-bottom: 1px solid var(--pt-slate-100);
 }
 .day-check {
   margin-top: 2px;
@@ -2089,7 +2021,7 @@ td.cell-empty:hover .plus {
 }
 .day-proj {
   font-size: 12px;
-  color: #64748b;
+  color: var(--pt-slate-500);
   font-weight: 600;
 }
 .day-summary {
@@ -2097,14 +2029,14 @@ td.cell-empty:hover .plus {
   align-items: center;
   gap: 8px;
   font-size: 14px;
-  color: #334155;
+  color: var(--pt-slate-700);
 }
 .day-time {
   flex: 0 0 auto;
 }
 .day-detail {
   font-size: 13px;
-  color: #64748b;
+  color: var(--pt-slate-500);
   margin-top: 2px;
 }
 .day-ops {
@@ -2113,31 +2045,31 @@ td.cell-empty:hover .plus {
 }
 .day-done .day-summary span {
   text-decoration: line-through;
-  color: #94a3b8;
+  color: var(--pt-slate-400);
 }
 
 /* ================= 深色模式（html.dark 由深色切换写入） ================= */
 html.dark .app {
-  background: #0f172a;
+  background: var(--pt-slate-900);
 }
 html.dark .test-group {
-  background: #111c2e;
+  background: var(--pt-dark-chrome);
 }
 html.dark .brand-name {
-  color: #e2e8f0;
+  color: var(--pt-slate-200);
 }
 html.dark .empty-title,
 html.dark .proj-name,
 html.dark .summary,
 html.dark .confirm-text,
 html.dark .day-summary {
-  color: #e2e8f0;
+  color: var(--pt-slate-200);
 }
 html.dark .proj-name:hover {
-  color: #93c5fd;
+  color: var(--pt-blue-300);
 }
 html.dark .danger-item {
-  color: #f87171;
+  color: var(--pt-red-400);
 }
 html.dark .cell-time,
 html.dark .tl-time,
@@ -2145,52 +2077,52 @@ html.dark .tl-hint,
 html.dark .day-proj,
 html.dark .day-detail,
 html.dark .filter-title {
-  color: #94a3b8;
+  color: var(--pt-slate-400);
 }
 html.dark .plus,
 html.dark .inline-add {
-  color: #60a5fa;
+  color: var(--pt-blue-400);
 }
 html.dark .cell-empty {
-  color: #475569;
+  color: var(--pt-slate-600);
 }
 html.dark .line-done {
-  color: #64748b;
+  color: var(--pt-slate-500);
 }
 
 /* 表格 */
 html.dark thead th {
-  background: #111c2e;
-  color: #cbd5e1;
-  border-bottom-color: #334155;
-  border-right-color: #334155;
+  background: var(--pt-dark-chrome);
+  color: var(--pt-slate-300);
+  border-bottom-color: var(--pt-slate-700);
+  border-right-color: var(--pt-slate-700);
 }
 html.dark tbody td {
-  border-bottom-color: #334155;
-  border-right-color: #334155;
+  border-bottom-color: var(--pt-slate-700);
+  border-right-color: var(--pt-slate-700);
 }
 html.dark tbody tr:hover td {
   box-shadow: inset 0 0 0 999px rgba(255, 255, 255, 0.04);
 }
 html.dark .proj-col {
-  background: #0d1a2e;
-  color: #cbd5e1;
-  border-right-color: #334155 !important;
+  background: var(--pt-dark-surface);
+  color: var(--pt-slate-300);
+  border-right-color: var(--pt-slate-700) !important;
 }
 html.dark tr.row-child .proj-col {
-  background: #101f36;
+  background: var(--pt-dark-surface-child);
 }
 html.dark .date-md {
-  color: #e2e8f0;
+  color: var(--pt-slate-200);
 }
 html.dark .date-wd {
-  color: #94a3b8;
+  color: var(--pt-slate-400);
 }
 html.dark th.col-today {
-  background: #1c2f4a;
+  background: var(--pt-dark-col-today);
 }
 html.dark th.col-weekend {
-  background: #152037;
+  background: var(--pt-dark-col-weekend);
 }
 html.dark td.col-today {
   box-shadow: inset 0 0 0 999px rgba(96, 165, 250, 0.08);
@@ -2199,54 +2131,54 @@ html.dark td.col-weekend {
   box-shadow: inset 0 0 0 999px rgba(148, 163, 184, 0.05);
 }
 html.dark td.cell .summary {
-  color: #e2e8f0;
+  color: var(--pt-slate-200);
 }
 html.dark .cell .multi-tag {
   background: rgba(15, 23, 42, 0.8);
-  color: #94a3b8;
+  color: var(--pt-slate-400);
 }
 html.dark td.cell-empty:hover {
-  outline-color: #64748b;
+  outline-color: var(--pt-slate-500);
 }
 
 /* 状态徽章 */
 html.dark .badge.st-plan {
-  background: #252f40;
-  color: #cbd5e1;
+  background: var(--pt-dark-badge-plan);
+  color: var(--pt-slate-300);
 }
 html.dark .badge.st-progress {
-  background: #1d3a5f;
-  color: #93c5fd;
+  background: var(--pt-dark-badge-progress);
+  color: var(--pt-blue-300);
 }
 html.dark .badge.st-failed {
-  background: #4c1d24;
-  color: #fca5a5;
+  background: var(--pt-dark-badge-failed);
+  color: var(--pt-red-300);
 }
 html.dark .badge.st-done {
-  background: #14532d;
-  color: #86efac;
+  background: var(--pt-green-700);
+  color: var(--pt-green-300);
 }
 html.dark .badge.st-delay {
-  background: #452a0d;
-  color: #fcd34d;
+  background: var(--pt-dark-badge-delay);
+  color: var(--pt-amber-300);
 }
 
 /* 当日时间轴 */
 html.dark .timeline {
-  background: #0d1a2e;
-  border-top-color: #334155;
+  background: var(--pt-dark-surface);
+  border-top-color: var(--pt-slate-700);
 }
 html.dark .tl-title {
-  color: #e2e8f0;
+  color: var(--pt-slate-200);
 }
 html.dark .tl-axis-track {
-  border-bottom-color: #334155;
+  border-bottom-color: var(--pt-slate-700);
 }
 html.dark .tl-tick {
-  color: #94a3b8;
+  color: var(--pt-slate-400);
 }
 html.dark .tl-row {
-  border-bottom-color: #1e293b;
+  border-bottom-color: var(--pt-slate-800);
 }
 html.dark .tl-grid {
   border-left-color: rgba(148, 163, 184, 0.18);
@@ -2256,25 +2188,98 @@ html.dark .tl-grid-hour {
 }
 html.dark .tl-bar {
   background: rgba(30, 41, 59, 0.95);
-  color: #e2e8f0;
+  color: var(--pt-slate-200);
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
 }
 html.dark .tl-bar:hover {
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.6);
 }
 html.dark .tl-other {
-  border-top-color: #334155;
+  border-top-color: var(--pt-slate-700);
 }
 html.dark .tl-other-item {
-  color: #e2e8f0;
+  color: var(--pt-slate-200);
 }
 html.dark .tl-other-item:hover {
   background: rgba(255, 255, 255, 0.06);
 }
 html.dark .tl-other-proj {
-  color: #94a3b8;
+  color: var(--pt-slate-400);
 }
 html.dark .tl-none {
-  color: #64748b;
+  color: var(--pt-slate-500);
+}
+
+/* ---------- 键盘焦点可见 ---------- */
+.date-head:focus-visible,
+.proj-name:focus-visible,
+td.cell:focus-visible,
+.inline-add:focus-visible,
+.tl-track:focus-visible,
+.tl-bar:focus-visible,
+.tl-other-item:focus-visible {
+  outline: 2px solid var(--pt-blue-600);
+  outline-offset: -2px;
+}
+html.dark .date-head:focus-visible,
+html.dark .proj-name:focus-visible,
+html.dark td.cell:focus-visible,
+html.dark .inline-add:focus-visible,
+html.dark .tl-track:focus-visible,
+html.dark .tl-bar:focus-visible,
+html.dark .tl-other-item:focus-visible {
+  outline-color: var(--pt-blue-400);
+}
+
+/* ---------- 窄屏：压缩列宽与 chrome，表格仍横向滚动 ---------- */
+@media (max-width: 900px) {
+  .content {
+    padding: 12px;
+  }
+  .actions {
+    overflow-x: auto;
+    gap: 6px;
+  }
+  .table-scroll {
+    max-height: calc(100vh - 300px);
+  }
+  .proj-col {
+    width: 132px;
+    min-width: 132px;
+    max-width: 132px;
+  }
+  .date-th,
+  td.cell {
+    width: 76px;
+    min-width: 76px;
+    max-width: 76px;
+  }
+  .tl-proj {
+    width: 110px;
+    min-width: 110px;
+  }
+}
+
+@media (max-width: 600px) {
+  .brand-sub,
+  .stat-chip,
+  .tl-hint {
+    display: none;
+  }
+  .proj-col {
+    width: 104px;
+    min-width: 104px;
+    max-width: 104px;
+  }
+  .date-th,
+  td.cell {
+    width: 64px;
+    min-width: 64px;
+    max-width: 64px;
+  }
+  .tl-proj {
+    width: 84px;
+    min-width: 84px;
+  }
 }
 </style>

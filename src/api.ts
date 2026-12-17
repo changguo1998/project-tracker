@@ -26,6 +26,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     }
     throw new Error(msg);
   }
+  if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
 }
 
@@ -36,37 +37,32 @@ export function getState(): Promise<{
   return request("/api/state");
 }
 
-export async function addProject(p: {
+export function addProject(p: {
   parentID: string | null;
   name: string;
   status?: TaskStatus;
 }): Promise<ApiProject> {
-  const body = await request<{ id: string; project: ApiProject }>(
-    "/api/projects",
-    {
-      method: "POST",
-      body: JSON.stringify(p),
-    },
-  );
-  // 服务端返回 {id, project}，兼容 project 未内嵌 id 的情况
-  return body.project.id ? body.project : { ...body.project, id: body.id };
+  return request("/api/projects", {
+    method: "POST",
+    body: JSON.stringify(p),
+  });
 }
 
 export function patchProject(
   id: string,
   p: { name?: string; status?: TaskStatus },
 ): Promise<ApiProject> {
-  return request<{ project: ApiProject }>(`/api/projects/${id}`, {
+  return request(`/api/projects/${id}`, {
     method: "PATCH",
     body: JSON.stringify(p),
-  }).then((r) => r.project);
+  });
 }
 
-export function deleteProject(id: string): Promise<{ deleted: number }> {
+export function deleteProject(id: string): Promise<void> {
   return request(`/api/projects/${id}`, { method: "DELETE" });
 }
 
-export async function addLog(p: {
+export function addLog(p: {
   projectID: string;
   date: string;
   summary: string;
@@ -79,20 +75,19 @@ export async function addLog(p: {
   urgent?: boolean;
   important?: boolean;
 }): Promise<ApiLog> {
-  const body = await request<{ id: string; log: ApiLog }>("/api/logs", {
+  return request("/api/logs", {
     method: "POST",
     body: JSON.stringify(p),
   });
-  return body.log.id ? body.log : { ...body.log, id: body.id };
 }
 
 export function patchLog(id: string, p: Partial<ApiLog>): Promise<ApiLog> {
-  return request<{ log: ApiLog }>(`/api/logs/${id}`, {
+  return request(`/api/logs/${id}`, {
     method: "PATCH",
     body: JSON.stringify(p),
-  }).then((r) => r.log);
+  });
 }
 
-export function deleteLog(id: string): Promise<{ deleted: number }> {
+export function deleteLog(id: string): Promise<void> {
   return request(`/api/logs/${id}`, { method: "DELETE" });
 }

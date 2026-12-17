@@ -129,11 +129,7 @@ async function run() {
     // 按 level 降序删：先删最深层子级，再删父级，避免父级级联后子级 404
     const ordered = st.projects.slice().sort((a, b) => b.level - a.level);
     for (const p of ordered) {
-      const r = await api(`/api/projects/${p.id}`, {
-        method: "DELETE",
-        headers,
-      });
-      assert(r.deleted >= 1, `删除项目 ${p.id} 失败`);
+      await api(`/api/projects/${p.id}`, { method: "DELETE", headers });
     }
     const end = await api("/api/state");
     assert(
@@ -162,7 +158,7 @@ async function run() {
       headers: json,
       body: JSON.stringify({ parentID: null, name, status: pick(STATUS) }),
     });
-    createdProjects.push(r.project);
+    createdProjects.push(r);
   }
 
   const createdLogs = [];
@@ -179,7 +175,7 @@ async function run() {
             detail: pick(DETAIL_POOL),
           }),
         });
-        createdLogs.push(l.log);
+        createdLogs.push(l);
       }
     }
   }
@@ -195,7 +191,7 @@ async function run() {
       status: "progress",
     }),
   });
-  const child = childRes.project;
+  const child = childRes;
   createdProjects.push(child);
   assert(child.level === 1, `子项目 level 应为 1, 实际 ${child.level}`);
   assert(child.parentID === parent.id, "子项目 parentID 应指向父级");
@@ -208,7 +204,7 @@ async function run() {
     body: JSON.stringify({ name: renamed, status: "done" }),
   });
   assert(
-    up.project.name === renamed && up.project.status === "done",
+    up.name === renamed && up.status === "done",
     "PATCH 改名/改状态未生效",
   );
   parent.name = renamed;
@@ -234,16 +230,13 @@ async function run() {
         important: opts.important ?? false,
       }),
     });
-  const l1 = (
-    await mkLog("联调进行中", {
-      timeStart: "09:30",
-      timeEnd: "10:00",
-      urgent: true,
-      important: true,
-    })
-  ).log;
-  const l2 = (await mkLog("已完成联调", { timeStart: "14:00", done: true }))
-    .log;
+  const l1 = await mkLog("联调进行中", {
+    timeStart: "09:30",
+    timeEnd: "10:00",
+    urgent: true,
+    important: true,
+  });
+  const l2 = await mkLog("已完成联调", { timeStart: "14:00", done: true });
   createdLogs.push(l1, l2);
   assert(l1.id !== l2.id, "同日两条日志 id 应不同");
   assert(
@@ -256,7 +249,7 @@ async function run() {
   );
   assert(l2.done === true, "l2 完成标记未回显");
 
-  // 非法时间（end<start）应 400
+  // 非法时间（end<start）应 422
   let badRejected = false;
   try {
     await api("/api/logs", {
@@ -273,21 +266,19 @@ async function run() {
   } catch {
     badRejected = true;
   }
-  assert(badRejected, "timeEnd 早于 timeStart 应被拒绝(400)");
+  assert(badRejected, "timeEnd 早于 timeStart 应被拒绝(422)");
 
-  const patched = (
-    await api(`/api/logs/${l1.id}`, {
-      method: "PATCH",
-      headers: json,
-      body: JSON.stringify({
-        summary: "联调超时",
-        tags: ["全量"],
-        done: true,
-        urgent: false,
-        important: false,
-      }),
-    })
-  ).log;
+  const patched = await api(`/api/logs/${l1.id}`, {
+    method: "PATCH",
+    headers: json,
+    body: JSON.stringify({
+      summary: "联调超时",
+      tags: ["全量"],
+      done: true,
+      urgent: false,
+      important: false,
+    }),
+  });
   assert(
     patched.summary === "联调超时" &&
       patched.tags.join(",") === "全量" &&
@@ -298,8 +289,9 @@ async function run() {
   );
   Object.assign(l1, patched);
 
-  const delL = await api(`/api/logs/${l2.id}`, { method: "DELETE", headers });
-  assert(delL.deleted === 1, "删除同日第二条日志失败");
+  await api(`/api/logs/${l2.id}`, { method: "DELETE", headers });
+  const afterDel = await api("/api/state");
+  assert(!afterDel.logs.some((x) => x.id === l2.id), "删除同日第二条日志失败");
   const l2idx = createdLogs.findIndex((x) => x.id === l2.id);
   if (l2idx >= 0) createdLogs.splice(l2idx, 1);
 
@@ -345,11 +337,7 @@ async function run() {
 
   // default：删除自己写入的项目（级联清其日志）——逆序先删子项目，避免父级级联后 404
   for (const p of createdProjects.slice().reverse()) {
-    const r = await api(`/api/projects/${p.id}`, {
-      method: "DELETE",
-      headers,
-    });
-    assert(r.deleted >= 1, `删除项目 ${p.id} 失败`);
+    await api(`/api/projects/${p.id}`, { method: "DELETE", headers });
   }
   const end = await api("/api/state");
   assert(

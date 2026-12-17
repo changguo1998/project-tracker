@@ -4,6 +4,17 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>项目时间表 · Project Tracker</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <script>
+      // 首屏前定主题，避免深色模式闪一下浅色
+      try {
+        if (localStorage.getItem("pt-dark") === "1") {
+          document.documentElement.classList.add("dark");
+        }
+      } catch {
+        /* 隐私模式下忽略 */
+      }
+    </script>
     <style>
       html,
       body {
@@ -11,6 +22,11 @@
         padding: 0;
         background: #f1f5f9;
         color: #1e293b;
+      }
+      html.dark,
+      html.dark body {
+        background: #0f172a;
+        color: #e2e8f0;
       }
       body {
         font-family:

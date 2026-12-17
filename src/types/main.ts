@@ -1,6 +1,6 @@
 export type TaskStatus = "plan" | "progress" | "failed" | "done" | "delay";
 
-/** 服务端记录返回形状（与 §1.1 字段对齐，children 永不出现） */
+/** 服务端记录返回形状（children 不落库，由 parentID 派生） */
 export interface ProjectRec {
   id: string;
   parentID: string | null;
@@ -8,11 +8,6 @@ export interface ProjectRec {
   level: number;
   /** 项目/子项目状态 */
   status: TaskStatus;
-}
-
-/** 前端模型：children 由 loadState 依据扁平 parentID 重建（叶子为 null） */
-export interface Project extends ProjectRec {
-  children: Set<string> | null;
 }
 
 /** 服务端日志记录（§1.1） */

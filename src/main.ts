@@ -6,6 +6,7 @@ import * as directives from "vuetify/directives";
 // 组件样式须用全量预编译包 `vuetify/dist/vuetify.css`（或 vite-plugin-vuetify 按需注入）。
 import "vuetify/dist/vuetify.css";
 import "@mdi/font/css/materialdesignicons.css";
+import "./styles/palette.css";
 import App from "./App.vue";
 
 const vuetify = createVuetify({

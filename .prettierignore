@@ -1,0 +1,6 @@
+dist
+node_modules
+server/data
+pnpm-lock.yaml
+.pi-glla
+.trae

@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm typecheck:server
+      - run: pnpm build
+      - run: pnpm test
+      - name: API 往返冒烟
+        run: |
+          TOKEN=ci-token DB_PATH=/tmp/ci-tracker.db PORT=8080 node server/server.ts &
+          for i in $(seq 1 30); do
+            curl -sf http://127.0.0.1:8080/healthz >/dev/null && break
+            sleep 1
+          done
+          BASE=http://127.0.0.1:8080 TOKEN=ci-token node scripts/roundtrip-test.mjs

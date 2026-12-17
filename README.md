@@ -8,37 +8,40 @@
 - 日志：每个项目每天可多条，含摘要、详情、分类、标签、起止时间、完成/紧急/重要
 - 甘特表格：行 = 项目，列 = 日期（过去 13 天 + 今天 + 未来 0/3/5/7/10/14 天，默认 7，自左向右递增）
 - 单日时间轴：点日期列头在表格下方展开当日时间轴（08:00–18:00），按项目分行画横向条，点轨道空白按时间粒度新增
-- 深色模式（localStorage 记忆）、随机示例数据、一键清空
+- 深色模式（localStorage 记忆，首屏前定主题不闪烁）、随机示例数据（仅开发模式）、一键清空（需确认）
+- 键盘可达：单元格 / 列头 / 时间条均可 Tab 聚焦并回车操作；窄屏压缩列宽
 
 ## 技术栈
 
-| 层   | 选型                                                           |
-| ---- | -------------------------------------------------------------- |
+| 层   | 选型                                                              |
+| ---- | ----------------------------------------------------------------- |
 | 前端 | Vue 3.5 + TypeScript + Vite 8 + Vuetify 4（`src/App.vue` 单文件） |
-| 后端 | Node 24 + TypeScript + Express 4 + `node:sqlite`（零原生依赖） |
-| 鉴权 | 共享口令（`Authorization: Bearer <TOKEN>`）                    |
-| 部署 | 裸机 Node 进程 + systemd（`deploy/install.sh`），不使用容器    |
+| 后端 | Node 24 + TypeScript + Express 5 + `node:sqlite` + pino           |
+| 鉴权 | 共享口令（`Authorization: Bearer <TOKEN>`，常量时间比较）         |
+| 部署 | 裸机 Node 进程 + systemd（`deploy/install.sh`），不使用容器       |
+| 质量 | ESLint + Prettier + Vitest + GitHub Actions                       |
 
-后端 TypeScript 由 Node 原生类型擦除直接运行，不产出编译产物，类型检查走 `tsc --noEmit`；前后端共用 `src/types/main.ts` 里的接口类型。
+后端 TypeScript 由 Node 原生类型擦除直接运行，不产出编译产物；前后端共用 `src/types/main.ts` 里的接口类型。
 
 ## 目录
 
 ```text
-src/        App.vue（界面与交互）、api.ts（fetch 封装）、types/main.ts（前后端共用的接口类型）
-server/     server.ts（鉴权 + REST + 静态托管 + SQLite）、tsconfig.json、data/（数据库文件）
-deploy/     install.sh（systemd 安装与每日备份定时器）、backup.mjs（备份脚本）
-scripts/    roundtrip-test.mjs（API 往返冒烟）
-docs/       DESIGN.md（架构/数据模型/API）、DEPLOY.md（部署）、IMPLEMENTATION-PLAN.md（历史计划）
+src/          App.vue（界面与交互）、api.ts（fetch 封装）、types/main.ts（前后端共用类型）
+src/lib/      datetime / logIndex / timeline / palette / sampleData（纯逻辑，含单测）
+src/styles/   palette.css（设计令牌，全站色值唯一来源）
+server/       server.ts（鉴权 + REST + 静态托管 + SQLite）、tsconfig.json、data/（数据库文件）
+deploy/       install.sh（systemd 安装与每日备份定时器）、backup.mjs（备份脚本）
+scripts/      roundtrip-test.mjs（API 往返冒烟）
+docs/         DESIGN.md（架构/数据模型/API）、DEPLOY.md（部署）、IMPLEMENTATION-PLAN.md（历史计划）
 ```
 
 ## 本地开发
 
-前置：Node ≥ 24、pnpm 11。
+前置：Node ≥ 24（见 `.nvmrc`）、pnpm 11。
 
 ```bash
 pnpm install
-npm install --prefix server   # 后端运行时依赖（express）
-cp .env.example .env          # 两个变量填同一个随机串
+cp .env.example .env     # 两个变量填同一个随机串
 ```
 
 ```bash
@@ -49,13 +52,16 @@ TOKEN=testtoken node server/server.ts
 pnpm dev
 ```
 
-浏览器打开 `http://localhost:5173`。
+浏览器打开 `http://localhost:5173`。开发模式下标题栏会出现「随机生成数据 / 清空」测试工具，生产构建不显示。
 
-## 类型检查与构建
+## 质量检查与构建
 
 ```bash
-pnpm typecheck:server   # 后端：tsc -p server/tsconfig.json --noEmit
-pnpm build              # 前端：vue-tsc -b && vite build，产出 dist/
+pnpm lint               # ESLint（含 Vue 模板规则）
+pnpm format             # Prettier 格式化
+pnpm test               # Vitest 单测（日期窗 / 日志索引 / 时间轴几何 / 四象限）
+pnpm typecheck:server   # 后端 tsc --noEmit
+pnpm build              # 后端类型检查 + vue-tsc + vite build，产出 dist/
 ```
 
 ## 部署

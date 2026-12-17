@@ -66,6 +66,8 @@ fi
   die "找不到 node；请安装 Node ≥ 24，或用 NODE_BIN=/path/to/node 指定"
 "$NODE_BIN" --input-type=module -e "await import('node:sqlite')" 2>/dev/null ||
   die "该 node 不支持 node:sqlite（需 Node ≥ 22.13，建议 ≥ 24）：$NODE_BIN"
+(cd "$REPO" && "$NODE_BIN" -e "require.resolve('express')") 2>/dev/null ||
+  die "后端依赖未安装：先在仓库根执行 pnpm install"
 
 [[ -f "$REPO/.env" ]] || die "缺少 $REPO/.env（需要 TOKEN 与 VITE_API_TOKEN）"
 TOKEN="$(read_env TOKEN)"
@@ -102,9 +104,12 @@ Type=simple
 User=$(id -un)
 WorkingDirectory=$REPO
 EnvironmentFile=$ENV_FILE
+Environment=NODE_ENV=production
 ExecStart="$NODE_BIN" "$REPO/server/server.ts"
 Restart=always
 RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
 
 [Install]
 WantedBy=multi-user.target
@@ -145,7 +150,7 @@ sudo systemctl enable --now "${BACKUP_SERVICE}.timer"
 # ---------- 6. 健康检查 ----------
 ok=0
 for _ in $(seq 1 15); do
-  if TOKEN="$TOKEN" "$NODE_BIN" --input-type=module -e "const r = await fetch('http://127.0.0.1:${PORT}/api/state', { headers: { Authorization: 'Bearer ' + process.env.TOKEN } }); process.exit(r.ok ? 0 : 1);" 2>/dev/null; then
+  if "$NODE_BIN" --input-type=module -e "const r = await fetch('http://127.0.0.1:${PORT}/healthz'); process.exit(r.ok ? 0 : 1);" 2>/dev/null; then
     ok=1
     break
   fi
@@ -153,7 +158,7 @@ for _ in $(seq 1 15); do
 done
 if [[ $ok -ne 1 ]]; then
   sudo journalctl -u "$SERVICE" -n 30 --no-pager
-  die "健康检查失败：/api/state 未返回 200"
+  die "健康检查失败：/healthz 未返回 200"
 fi
 
 cat <<EOF

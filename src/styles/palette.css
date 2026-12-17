@@ -1,0 +1,58 @@
+/* 设计令牌：全站色值唯一来源。改主题只改这里，组件内不再写字面色值。 */
+:root {
+  /* 中性色（slate） */
+  --pt-slate-50: #f8fafc;
+  --pt-slate-100: #f1f5f9;
+  --pt-slate-200: #e2e8f0;
+  --pt-slate-300: #cbd5e1;
+  --pt-slate-400: #94a3b8;
+  --pt-slate-500: #64748b;
+  --pt-slate-600: #475569;
+  --pt-slate-700: #334155;
+  --pt-slate-800: #1e293b;
+  --pt-slate-900: #0f172a;
+  --pt-white: #fff;
+
+  /* 主色（blue） */
+  --pt-blue-50: #eff6ff;
+  --pt-blue-100: #dbeafe;
+  --pt-blue-300: #93c5fd;
+  --pt-blue-400: #60a5fa;
+  --pt-blue-500: #3b82f6;
+  --pt-blue-600: #2563eb;
+  --pt-blue-700: #1d4ed8;
+
+  /* 紧急（amber） */
+  --pt-amber-100: #fef3c7;
+  --pt-amber-300: #fcd34d;
+  --pt-amber-500: #f59e0b;
+  --pt-amber-700: #b45309;
+
+  /* 危险 / 紧急+重要（red） */
+  --pt-red-100: #fee2e2;
+  --pt-red-300: #fca5a5;
+  --pt-red-400: #f87171;
+  --pt-red-500: #ef4444;
+  --pt-red-600: #dc2626;
+  --pt-red-700: #b91c1c;
+
+  /* 完成（green） */
+  --pt-green-100: #dcfce7;
+  --pt-green-300: #86efac;
+  --pt-green-600: #15803d;
+  --pt-green-700: #14532d;
+
+  /* 周末列底色 */
+  --pt-weekend: #faf9f7;
+
+  /* 深色模式专用表面色 */
+  --pt-dark-chrome: #111c2e;
+  --pt-dark-surface: #0d1a2e;
+  --pt-dark-surface-child: #101f36;
+  --pt-dark-col-today: #1c2f4a;
+  --pt-dark-col-weekend: #152037;
+  --pt-dark-badge-plan: #252f40;
+  --pt-dark-badge-progress: #1d3a5f;
+  --pt-dark-badge-failed: #4c1d24;
+  --pt-dark-badge-delay: #452a0d;
+}

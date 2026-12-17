@@ -18,16 +18,15 @@
 
 ## 1. 准备环境
 
-| 依赖        | 要求   | 说明                                                              |
-| ----------- | ------ | ----------------------------------------------------------------- |
-| Node        | ≥ 24   | `node:sqlite` 免 flag；可直接运行 `.ts`（原生类型擦除）           |
-| pnpm        | 11     | 前端构建                                                          |
+| 依赖        | 要求   | 说明                                                                        |
+| ----------- | ------ | --------------------------------------------------------------------------- |
+| Node        | ≥ 24   | `node:sqlite` 免 flag；可直接运行 `.ts`（原生类型擦除）                     |
+| pnpm        | 11     | 前端构建                                                                    |
 | systemd     | 已启用 | WSL2：在 `/etc/wsl.conf` 写入 `[boot]` + `systemd=true` 后 `wsl --shutdown` |
-| sqlite3 CLI | 可选   | 备份脚本不依赖它（走 `node:sqlite`）                              |
+| sqlite3 CLI | 可选   | 备份脚本不依赖它（走 `node:sqlite`）                                        |
 
 ```bash
-pnpm install                 # 前端依赖
-npm install --prefix server  # 后端运行时依赖（express）
+pnpm install    # 前后端依赖在同一个包里
 ```
 
 ## 2. 拉取代码并进入项目根目录
@@ -46,10 +45,10 @@ cp .env.example .env
 vim .env
 ```
 
-| 变量             | 阶段                          | 作用                                                                       | 轮换                                                                     |
-| ---------------- | ----------------------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| `VITE_API_TOKEN` | 构建期（`pnpm build`）        | Vite 读取并烘焙进前端 JS bundle，浏览器随每个 `/api` 请求以 Bearer 方式发送 | 该值对用户可见，改后必须重新 `pnpm build`                                |
-| `TOKEN`          | 运行时（`/etc/project-tracker.env`） | server 对所有 `/api` 请求做鉴权，不匹配返回 401；缺失则进程 fail-fast 退出 | 改 `/etc/project-tracker.env` 后 `sudo systemctl restart project-tracker` |
+| 变量             | 阶段                                 | 作用                                                                        | 轮换                                                                      |
+| ---------------- | ------------------------------------ | --------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| `VITE_API_TOKEN` | 构建期（`pnpm build`）               | Vite 读取并烘焙进前端 JS bundle，浏览器随每个 `/api` 请求以 Bearer 方式发送 | 该值对用户可见，改后必须重新 `pnpm build`                                 |
+| `TOKEN`          | 运行时（`/etc/project-tracker.env`） | server 对所有 `/api` 请求做鉴权，不匹配返回 401；缺失则进程 fail-fast 退出  | 改 `/etc/project-tracker.env` 后 `sudo systemctl restart project-tracker` |
 
 > **两者的关系**：是同一个共享口令的「前端侧」与「服务端侧」副本，必须相同，否则前端请求全部 401。
 > `.env` 供 Vite 构建与 `install.sh` 读取；服务运行时读的是 `/etc/project-tracker.env`。
@@ -65,11 +64,11 @@ pnpm build            # 产出 dist/（构建期读取 .env 的 VITE_API_TOKEN�
 
 脚本做的事：
 
-1. 校验：非 root、systemd 已启用、node 支持 `node:sqlite`、`.env` 两个变量一致、`dist/index.html` 存在
+1. 校验：非 root、systemd 已启用、node 支持 `node:sqlite`、express 可解析、`.env` 两个变量一致、`dist/index.html` 存在
 2. 写运行时配置 `/etc/project-tracker.env`（权限 600）：`TOKEN` / `DB_PATH` / `PORT`
 3. 生成三个 systemd 单元到 `/etc/systemd/system/`：`project-tracker.service`、`project-tracker-backup.service`、`project-tracker-backup.timer`
 4. `enable` + `restart` 服务，并启用备份定时器
-5. 轮询 `/api/state` 做健康检查，失败时打印最近 30 行日志并以非零码退出
+5. 轮询 `/healthz` 做健康检查，失败时打印最近 30 行日志并以非零码退出
 
 可选环境变量：`PORT`（默认 8080）、`BACKUP_DIR`（默认 `<仓库>/server/data/backups`）、`BACKUP_KEEP`（默认 14）、`NODE_BIN`（指定 node 路径；默认自动探测，优先用 fnm 的 default 别名路径）。
 
@@ -85,10 +84,13 @@ systemctl list-timers project-tracker-backup.timer
 冒烟：
 
 ```bash
+curl -s http://localhost:8080/healthz                                   # 免鉴权健康检查：{"ok":true}
 curl -s http://localhost:8080/                                          # 静态托管：返回 <!doctype html>
 curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/api/state  # 无 token：401
 curl -s -H "Authorization: Bearer <你的TOKEN>" http://localhost:8080/api/state
 ```
+
+> 日志为 pino 结构化 JSON 行（含方法、路径、状态码、耗时），`journalctl -u project-tracker` 查看。
 
 ## 5. 多机访问（局域网 / WireGuard）
 
@@ -137,16 +139,16 @@ sudo systemctl start project-tracker
 
 ## 8. 常见故障
 
-| 现象                                            | 原因/处理                                                                     |
-| ----------------------------------------------- | ----------------------------------------------------------------------------- |
-| 页面数据全空且控制台 401                        | `.env` 两个变量不一致，或改了口令未重新 `pnpm build` / 未重启服务 —— 按 §6     |
-| 改了 `.env` 的 `TOKEN` 但接口仍认旧令牌         | 运行时口令来自 `/etc/project-tracker.env` —— 改该文件并重启服务                |
-| 服务反复重启，日志 `Cannot find module 'express'` | 后端依赖未安装 —— `npm install --prefix server`                              |
-| 启动日志 `dist 不存在 …，仅 API 可用`           | 未构建前端 —— `pnpm build`                                                     |
-| `install.sh` 报「未启用 systemd」               | WSL 未开启 systemd —— `/etc/wsl.conf` 加 `[boot]` + `systemd=true` 后 `wsl --shutdown` |
-| 服务起不来，日志 `TOKEN required`               | `/etc/project-tracker.env` 缺 `TOKEN`                                          |
-| 换 Node 版本后服务启动失败                      | 安装时解析到的是带版本号的路径（如 nvm）—— 用 `NODE_BIN=<新路径> ./deploy/install.sh` 重装 |
-| 端口被占用                                      | `PORT=8081 ./deploy/install.sh` 重新安装                                       |
+| 现象                                              | 原因/处理                                                                                  |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| 页面数据全空且控制台 401                          | `.env` 两个变量不一致，或改了口令未重新 `pnpm build` / 未重启服务 —— 按 §6                 |
+| 改了 `.env` 的 `TOKEN` 但接口仍认旧令牌           | 运行时口令来自 `/etc/project-tracker.env` —— 改该文件并重启服务                            |
+| 服务反复重启，日志 `Cannot find module 'express'` | 依赖未安装 —— 仓库根执行 `pnpm install`                                                    |
+| 启动日志 `dist 不存在 …，仅 API 可用`             | 未构建前端 —— `pnpm build`                                                                 |
+| `install.sh` 报「未启用 systemd」                 | WSL 未开启 systemd —— `/etc/wsl.conf` 加 `[boot]` + `systemd=true` 后 `wsl --shutdown`     |
+| 服务起不来，日志 `TOKEN required`                 | `/etc/project-tracker.env` 缺 `TOKEN`                                                      |
+| 换 Node 版本后服务启动失败                        | 安装时解析到的是带版本号的路径（如 nvm）—— 用 `NODE_BIN=<新路径> ./deploy/install.sh` 重装 |
+| 端口被占用                                        | `PORT=8081 ./deploy/install.sh` 重新安装                                                   |
 
 ---
 
