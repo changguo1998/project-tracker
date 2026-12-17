@@ -18,7 +18,7 @@
 | 前端 | Vue 3.5 + TypeScript + Vite 8 + Vuetify 4（`src/App.vue` 单文件） |
 | 后端 | Node 24 + TypeScript + Express 5 + `node:sqlite` + pino           |
 | 鉴权 | 共享口令（`Authorization: Bearer <TOKEN>`，常量时间比较）         |
-| 部署 | 裸机 Node 进程 + systemd（`deploy/install.sh`），不使用容器       |
+| 部署 | 裸机 Node 进程 + 用户级 systemd（`deploy/install.sh`，无需 sudo） |
 | 质量 | ESLint + Prettier + Vitest + GitHub Actions                       |
 
 后端 TypeScript 由 Node 原生类型擦除直接运行，不产出编译产物；前后端共用 `src/types/main.ts` 里的接口类型。
@@ -30,7 +30,7 @@ src/          App.vue（界面与交互）、api.ts（fetch 封装）、types/ma
 src/lib/      datetime / logIndex / timeline / palette / sampleData（纯逻辑，含单测）
 src/styles/   palette.css（设计令牌，全站色值唯一来源）
 server/       server.ts（鉴权 + REST + 静态托管 + SQLite）、tsconfig.json、data/（数据库文件）
-deploy/       install.sh（systemd 安装与每日备份定时器）、backup.mjs（备份脚本）
+deploy/       install.sh（用户级 systemd 安装与每日备份定时器）、backup.mjs（备份脚本）
 scripts/      roundtrip-test.mjs（API 往返冒烟）
 docs/         DESIGN.md（架构/数据模型/API）、DEPLOY.md（部署）、IMPLEMENTATION-PLAN.md（历史计划）
 ```
@@ -68,14 +68,16 @@ pnpm build              # 后端类型检查 + vue-tsc + vite build，产出 dis
 
 ```bash
 pnpm install && pnpm build   # 构建期读取 .env 的 VITE_API_TOKEN
-./deploy/install.sh          # 装 systemd 服务与每日备份定时器（加 --build 会先重新构建前端）
+./deploy/install.sh          # 装用户级 systemd 服务与每日备份定时器，无需 sudo（加 --build 会先重新构建前端）
 ```
+
+默认监听 9425（`PORT=xxxx ./deploy/install.sh` 可改），装完访问 `http://<主机IP>:9425`。
 
 局域网 / WireGuard 访问、令牌轮换、备份恢复与排障见 [`docs/DEPLOY.md`](docs/DEPLOY.md)。
 
 ## 接口冒烟
 
-服务运行时执行（默认 `http://localhost:8080`，可用 `BASE` 环境变量覆盖）：
+服务运行时执行（默认 `http://localhost:9425`，可用 `BASE` 环境变量覆盖）：
 
 ```bash
 node scripts/roundtrip-test.mjs          # 写入 → 读回校验 → 清理

@@ -13,14 +13,14 @@
 ## 2. 架构
 
 ```text
-浏览器 ──HTTP──▶ 主机 :8080（systemd 托管的 Node 进程）
+浏览器 ──HTTP──▶ 主机 :9425（用户级 systemd 托管的 Node 进程）
                    ├─ Express
                    │   ├─ /api/*    REST + Bearer 鉴权
                    │   └─ dist/     静态托管 + SPA fallback
                    └─ node:sqlite → server/data/tracker.db
 ```
 
-- 前端在宿主机 `pnpm build` 产出 `dist/`，由 `server/server.ts` 直接托管；不使用容器，`deploy/install.sh` 负责装 systemd 单元与每日备份定时器。
+- 前端在宿主机 `pnpm build` 产出 `dist/`，由 `server/server.ts` 直接托管；不使用容器，`deploy/install.sh` 负责装用户级 systemd 单元（`~/.config/systemd/user/`）与每日备份定时器，全程无需 sudo。
 - 数据流：前端调 API → 服务端写 SQLite → 前端重新拉 `/api/state` 覆盖本地状态（不做乐观更新）。
 
 ## 3. 技术栈
@@ -31,7 +31,7 @@
 | 后端 | Node 24、TypeScript（原生类型擦除直接运行）、Express 5、`node:sqlite`（`DatabaseSync`）、pino / pino-http |
 | 构建 | `pnpm build` = 后端 `tsc --noEmit` + `vue-tsc -b` + `vite build`；包管理 pnpm 11（前后端同一个包）        |
 | 质量 | ESLint（含 Vue 模板规则）+ Prettier + Vitest 单测 + GitHub Actions CI                                     |
-| 部署 | 裸机 Node 进程 + systemd（`deploy/install.sh`），不使用容器                                               |
+| 部署 | 裸机 Node 进程 + 用户级 systemd（`deploy/install.sh`，无需 sudo），不使用容器                             |
 
 ## 4. 数据模型
 
@@ -118,13 +118,13 @@ SQLite 两张表，ID 全部由服务端 `crypto.randomUUID()` 生成。
 - 服务端要求 `TOKEN`，缺失时启动即退出；比较用 `crypto.timingSafeEqual`（先比长度）避免时序侧信道。
 - 前端令牌由 Vite 在构建期注入 `import.meta.env.VITE_API_TOKEN`，随 bundle 发布，浏览器可见；公网必须 HTTPS。
 - `VITE_API_TOKEN` 与 `TOKEN` 必须相同。
-- 轮换：同时修改两个变量 → `pnpm build` → 改 `/etc/project-tracker.env` 的 `TOKEN` → `systemctl restart project-tracker`。
+- 轮换：同时修改两个变量 → `pnpm build` → 改 `~/.config/project-tracker.env` 的 `TOKEN` → `systemctl --user restart project-tracker`。
 
 ## 8. 部署形态
 
-- `deploy/install.sh`：校验环境（systemd、node、`node:sqlite`、express 可解析、`.env` 两个变量、`dist/`），写 `/etc/project-tracker.env`（`TOKEN` / `DB_PATH` / `PORT`，权限 600），生成并启用 `project-tracker.service` 与 `project-tracker-backup.{service,timer}`，最后轮询 `/healthz` 做健康检查。
-- 服务单元设 `NODE_ENV=production`、`NoNewPrivileges=true`、`PrivateTmp=true`；进程处理 SIGTERM/SIGINT，先 `server.close()` 再关数据库后退出。
-- 日志走 pino / pino-http，结构化 JSON 行（含方法、路径、状态码、耗时），由 journald 收集。
+- `deploy/install.sh`：校验环境（systemd 与用户级总线、node、`node:sqlite`、express 可解析、`.env` 两个变量、`dist/`），写 `~/.config/project-tracker.env`（`TOKEN` / `DB_PATH` / `PORT`，权限 600），生成并启用 `~/.config/systemd/user/` 下的 `project-tracker.service` 与 `project-tracker-backup.{service,timer}`，按需开启 linger，最后轮询 `/healthz` 做健康检查。默认端口 9425，不写 `/etc`、不需要 sudo。
+- 服务单元设 `NODE_ENV=production`、`NoNewPrivileges=true`、`PrivateTmp=true`，`WantedBy=default.target`；进程处理 SIGTERM/SIGINT，先 `server.close()` 再关数据库后退出。
+- 日志走 pino / pino-http，结构化 JSON 行（含方法、路径、状态码、耗时），由 journald 收集（`journalctl --user -u project-tracker`）。
 - `deploy/backup.mjs`：用 `node:sqlite` 的 `backup()` 做一致性快照，按 `BACKUP_KEEP` 轮转；定时器每天 03:30，`Persistent=true`。
 - 容器相关文件（`Dockerfile` / `docker-compose.yml` / `.dockerignore`）已移除。
 - 详细步骤、局域网 / WireGuard 访问、令牌轮换、备份恢复与排障见 [`DEPLOY.md`](DEPLOY.md)。

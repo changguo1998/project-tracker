@@ -4,14 +4,14 @@
 //   node scripts/roundtrip-test.mjs            # 随机写 → 读回校验 → 自清到空
 //   node scripts/roundtrip-test.mjs --keep     # 随机写并保留（供重启持久化验证）
 //   node scripts/roundtrip-test.mjs --clean    # 读回现库（应含保留数据）→ 全清 → 校验空
-// 配置：读 .env 的 TOKEN；BASE 环境变量可覆盖基址（默认 http://localhost:8080）。
+// 配置：读 .env 的 TOKEN；BASE 环境变量可覆盖基址（默认 http://localhost:9425）。
 
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const BASE = process.env.BASE ?? "http://localhost:8080";
+const BASE = process.env.BASE ?? "http://localhost:9425";
 
 function loadToken() {
   if (process.env.TOKEN) return process.env.TOKEN;

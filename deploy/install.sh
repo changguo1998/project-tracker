@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# 裸机安装：把 server.js 交给 systemd 托管，并装上每日备份定时器。
+# 用户级安装：把 server.ts 交给 systemd --user 托管，并装上每日备份定时器。
+# 配置与单元都写在 ~/.config 下，全程不需要 sudo，不改动 /etc。
 # 用法：./deploy/install.sh [--build]
 #   --build  安装前执行 pnpm build（dist/ 缺失或前端有改动时使用）
 set -euo pipefail
@@ -7,8 +8,10 @@ set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SERVICE="project-tracker"
 BACKUP_SERVICE="project-tracker-backup"
-ENV_FILE="/etc/project-tracker.env"
-PORT="${PORT:-8080}"
+CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}"
+ENV_FILE="$CONFIG_DIR/project-tracker.env"
+UNIT_DIR="$CONFIG_DIR/systemd/user"
+PORT="${PORT:-9425}"
 BACKUP_DIR="${BACKUP_DIR:-$REPO/server/data/backups}"
 BACKUP_KEEP="${BACKUP_KEEP:-14}"
 DO_BUILD=0
@@ -17,8 +20,12 @@ usage() {
   cat <<'EOF'
 用法: ./deploy/install.sh [--build]
 
+用户级 systemd 安装，不需要 sudo。产物：
+  ~/.config/project-tracker.env               运行时配置（600）
+  ~/.config/systemd/user/project-tracker*.{service,timer}
+
 环境变量（可选）:
-  PORT         监听端口，默认 8080
+  PORT         监听端口，默认 9425
   BACKUP_DIR   备份输出目录，默认 <仓库>/server/data/backups
   BACKUP_KEEP  备份保留份数，默认 14
   NODE_BIN     指定 node 可执行文件路径（默认自动探测）
@@ -54,9 +61,14 @@ read_env() {
 }
 
 # ---------- 1. 环境校验 ----------
-[[ $EUID -ne 0 ]] || die "请用普通用户运行，脚本内部会调用 sudo"
+[[ $EUID -ne 0 ]] || die "请用普通用户运行（用户级 systemd，不需要 sudo）"
 [[ "$(ps -p 1 -o comm=)" == "systemd" ]] ||
   die "未启用 systemd：WSL 需在 /etc/wsl.conf 写入 [boot] systemd=true 后执行 wsl --shutdown"
+
+# 非交互 shell 常缺 XDG_RUNTIME_DIR，systemctl --user 会连不上用户总线
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+systemctl --user show-environment >/dev/null 2>&1 ||
+  die "用户级 systemd 不可用（$XDG_RUNTIME_DIR/bus 连不上）：确认 systemd --user 已运行，或先正常登录一次"
 
 NODE_BIN="${NODE_BIN:-$(command -v node || true)}"
 if [[ -z "$NODE_BIN" && -x "$HOME/.local/share/fnm/aliases/default/bin/node" ]]; then
@@ -83,25 +95,22 @@ fi
 [[ -f "$REPO/dist/index.html" ]] ||
   die "缺少 $REPO/dist/index.html；先执行 pnpm build，或加 --build 重新构建"
 
-sudo -v || die "需要 sudo 权限"
-
-# ---------- 3. 运行时环境文件（放 /etc，避免口令进入仓库） ----------
-sudo install -m 600 /dev/null "$ENV_FILE"
-sudo tee "$ENV_FILE" >/dev/null <<EOF
+# ---------- 3. 运行时环境文件（放 ~/.config，避免口令进入仓库） ----------
+mkdir -p "$CONFIG_DIR" "$UNIT_DIR"
+install -m 600 /dev/null "$ENV_FILE"
+cat >"$ENV_FILE" <<EOF
 TOKEN=$TOKEN
 DB_PATH=$REPO/server/data/tracker.db
 PORT=$PORT
 EOF
 
-# ---------- 4. systemd 单元 ----------
-sudo tee "/etc/systemd/system/${SERVICE}.service" >/dev/null <<EOF
+# ---------- 4. 用户级 systemd 单元 ----------
+cat >"$UNIT_DIR/${SERVICE}.service" <<EOF
 [Unit]
 Description=project-tracker server
-After=network.target
 
 [Service]
 Type=simple
-User=$(id -un)
 WorkingDirectory=$REPO
 EnvironmentFile=$ENV_FILE
 Environment=NODE_ENV=production
@@ -112,23 +121,22 @@ NoNewPrivileges=true
 PrivateTmp=true
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=default.target
 EOF
 
-sudo tee "/etc/systemd/system/${BACKUP_SERVICE}.service" >/dev/null <<EOF
+cat >"$UNIT_DIR/${BACKUP_SERVICE}.service" <<EOF
 [Unit]
 Description=project-tracker daily backup
 
 [Service]
 Type=oneshot
-User=$(id -un)
 EnvironmentFile=$ENV_FILE
 Environment=BACKUP_DIR=$BACKUP_DIR
 Environment=BACKUP_KEEP=$BACKUP_KEEP
 ExecStart="$NODE_BIN" "$REPO/deploy/backup.mjs"
 EOF
 
-sudo tee "/etc/systemd/system/${BACKUP_SERVICE}.timer" >/dev/null <<EOF
+cat >"$UNIT_DIR/${BACKUP_SERVICE}.timer" <<EOF
 [Unit]
 Description=project-tracker daily backup timer
 
@@ -142,33 +150,43 @@ WantedBy=timers.target
 EOF
 
 # ---------- 5. 启用并重启 ----------
-sudo systemctl daemon-reload
-sudo systemctl enable "$SERVICE"
-sudo systemctl restart "$SERVICE"
-sudo systemctl enable --now "${BACKUP_SERVICE}.timer"
+systemctl --user daemon-reload
+systemctl --user enable "$SERVICE"
+systemctl --user restart "$SERVICE"
+systemctl --user enable --now "${BACKUP_SERVICE}.timer"
 
-# ---------- 6. 健康检查 ----------
+# ---------- 6. 未登录也保持运行 ----------
+if [[ "$(loginctl show-user "$USER" -p Linger --value 2>/dev/null || true)" != "yes" ]]; then
+  loginctl enable-linger "$USER" 2>/dev/null ||
+    echo "提示: 未能开启 linger，注销后服务会停止。需要时执行: loginctl enable-linger $USER" >&2
+fi
+
+# ---------- 7. 健康检查 ----------
 ok=0
 for _ in $(seq 1 15); do
-  if "$NODE_BIN" --input-type=module -e "const r = await fetch('http://127.0.0.1:${PORT}/healthz'); process.exit(r.ok ? 0 : 1);" 2>/dev/null; then
+  # 端口无监听时 SYN 可能被丢弃，不限时会让每次探测干等 10s 连接超时
+  if "$NODE_BIN" --input-type=module -e "const r = await fetch('http://127.0.0.1:${PORT}/healthz', { signal: AbortSignal.timeout(2000) }); process.exit(r.ok ? 0 : 1);" 2>/dev/null; then
     ok=1
     break
   fi
   sleep 1
 done
 if [[ $ok -ne 1 ]]; then
-  sudo journalctl -u "$SERVICE" -n 30 --no-pager
+  journalctl --user -u "$SERVICE" -n 30 --no-pager
   die "健康检查失败：/healthz 未返回 200"
 fi
 
 cat <<EOF
 
-安装完成。
+安装完成（用户级 systemd，未改动系统目录）。
 
-  状态      systemctl status $SERVICE
-  日志      journalctl -u $SERVICE -f
+  状态      systemctl --user status $SERVICE
+  日志      journalctl --user -u $SERVICE -f
+  重启      systemctl --user restart $SERVICE
   本机访问  http://127.0.0.1:$PORT
-  备份      systemctl list-timers ${BACKUP_SERVICE}.timer
+  配置      $ENV_FILE
+  单元      $UNIT_DIR
+  备份      systemctl --user list-timers ${BACKUP_SERVICE}.timer
             输出到 $BACKUP_DIR，保留最近 $BACKUP_KEEP 份
 
 Windows 侧（本脚本不执行，需管理员 PowerShell）：
@@ -176,6 +194,6 @@ Windows 侧（本脚本不执行，需管理员 PowerShell）：
   放行端口
     New-NetFirewallRule -DisplayName "project-tracker" -Direction Inbound -Protocol TCP -LocalPort $PORT -Action Allow
 
-  开机唤醒 WSL（登录时触发）
-    wsl.exe -d <发行版名> --exec systemctl start $SERVICE
+  开机唤醒 WSL（登录时触发；linger 已开则 WSL 一起来服务就在）
+    wsl.exe -d <发行版名> --exec true
 EOF
